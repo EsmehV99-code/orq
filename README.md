@@ -211,11 +211,11 @@ them, and it only looks at whether they are in the PATH, not at whether they are
 | `codex` (optional) | `review`, the review by another model | `review` says so and launches nothing: there is no review |
 
 **As a plugin (recommended):** inside Claude Code, `/plugin install orq --marketplace EsmehV99-code/orq` (or from the
-shell: `claude plugin marketplace add EsmehV99-code/orq`, then `claude plugin install orq@orq`; `claude plugin update
-orq@orq` brings the next version). The plugin is declared in
-[`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json): the 12 hooks go with it, nothing is written into
-your `settings.json`, and Claude Code namespaces what it brings: `/orq` (also `/orq:orq`), `/orq:dashboard`,
-`/orq:orq-git-permit`, `/orq:orq-merge-permit`, `/orq:orq-batch-closed`, `/orq:splittasks-windows`,
+shell: `claude plugin marketplace add EsmehV99-code/orq`, then `claude plugin install orq@orq`). To update, first
+`claude plugin marketplace update orq`, then `claude plugin update orq@orq`: without the first one it says you already
+have the latest. It is declared in [`marketplace.json`](.claude-plugin/marketplace.json): the 12 hooks go with it,
+nothing is written into your `settings.json`, and Claude Code namespaces what it brings: `/orq` (also `/orq:orq`),
+`/orq:dashboard`, `/orq:orq-git-permit`, `/orq:orq-merge-permit`, `/orq:orq-batch-closed`, `/orq:splittasks-windows`,
 `/orq:splittasks-macos`. The hook accepts both spellings. As a plugin the skill copies only `agents/` to
 `~/.claude/agents/` (a brief names `lane-lead` bare); the commands are served by the plugin under their `/orq:` names
 and nothing else is written. Do not ALSO install by hand: that runs every hook twice.

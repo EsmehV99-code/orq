@@ -4,7 +4,7 @@ What you will notice in each release, in plain words, written for the person who
 
 ## 1.3.0 — 2026-12-28 — the proof of a receipt is run by the machine
 
-**What you have to do:** update (`claude plugin update orq@orq`, or `git pull` and `/orq-install`). From now on every new brief carries one more line: the order to run its gate with `prove.js` (it is in `references/brief-template.md`), or `prove — does not apply: <reason>`. Briefs already handed out keep working: they only get a warning.
+**What you have to do:** update. As a plugin, two commands and in this order: `claude plugin marketplace update orq`, then `claude plugin update orq@orq`. By hand, `git pull` and `/orq-install`. From now on every new brief carries one more line: the order to run its gate with `prove.js` (it is in `references/brief-template.md`), or `prove — does not apply: <reason>`. Briefs already handed out keep working: they only get a warning.
 
 ### New
 
@@ -18,6 +18,7 @@ What you will notice in each release, in plain words, written for the person who
 
 ### Fixed
 
+- **Updating the plugin takes two commands, and the README gave one.** `claude plugin update orq@orq` on its own answers "already at the latest version" and leaves you where you were; `claude plugin marketplace update orq` goes first.
 - **On macOS a long output was cut at 8 KB** when it went through a pipe: a terminal could come back from compacting with half its handover sheet, with no warning. The programs no longer end with `process.exit()`.
 - **`gh -R <this very repo>` was taken for another repository.** With the merge permit given, it warned all the same; and a glued `-Rother/repo` went by unseen. Now it is compared with the `origin`. What it does not look at: `GH_REPO=… gh pr …` and `gh pr merge <address>`.
 - **The same repo opened through a link, by its short name (`RUNNER~1`) or with a lowercase drive letter was a different repo** for the edit brake, the handovers and the receipts. Paths are now compared by the folder they lead to.
@@ -37,7 +38,7 @@ What you will notice in each release, in plain words, written for the person who
 
 ## 1.2.0 — 2026-10-14 — install it as a plugin, in one line
 
-- **One-line install:** `/plugin install orq --marketplace EsmehV99-code/orq` (inside Claude Code), or from the shell `claude plugin marketplace add EsmehV99-code/orq` and `claude plugin install orq@orq`. No clone, no `settings.json` surgery: the 12 hooks travel inside the plugin, and `claude plugin update orq@orq` brings the next version. The manual install (clone + `install.js`) still works exactly as before; pick one, not both.
+- **One-line install:** `/plugin install orq --marketplace EsmehV99-code/orq` (inside Claude Code), or from the shell `claude plugin marketplace add EsmehV99-code/orq` and `claude plugin install orq@orq`. No clone, no `settings.json` surgery: the 12 hooks travel inside the plugin, and `claude plugin update orq@orq` (after `claude plugin marketplace update orq`) brings the next version. The manual install (clone + `install.js`) still works exactly as before; pick one, not both.
 - **Names with a prefix, as a plugin:** Claude Code namespaces everything a plugin brings, so the skill is `/orq:orq`, the commands `/orq:dashboard`, `/orq:orq-git-permit`, `/orq:orq-merge-permit`, `/orq:orq-batch-closed`, and the bundled skills `/orq:splittasks-windows` and `/orq:splittasks-macos`. The bare names also work unless a command of yours already uses them. The hook recognizes both spellings (a typed `/orq:orq` starts the orchestration; `/orq:orq-git-permit` grants the permit).
 - **As a plugin, nothing of yours is overwritten and only 3 files are written:** the skill copies its 3 agents to `~/.claude/agents/` (a brief names `lane-lead` bare); the commands are served by the plugin itself and are not copied, and their `node` lines find the script in both installs (`$ORQ`). After `claude plugin uninstall orq@orq` those 3 agent files (with the mark) are what is left to remove by hand.
 - **The two `/splittasks` variants are now named after their folder** (`splittasks-windows`, `splittasks-macos`): two skills of one plugin cannot share a name. Installed by hand nothing changes for you: the installer still copies the right one to `~/.claude/skills/splittasks/`, and the folder name is what `/splittasks` invokes. As a plugin nothing is copied: their launch scripts take `claude-trust-paths.sh` (and `close-lanes.ps1` on Windows) from the plugin's folder through the new `<SKILL_DIR>` placeholder, which falls back to `~/.claude/skills/splittasks/` when left unfilled.
