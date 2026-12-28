@@ -117,12 +117,10 @@ is" instead of putting another terminal's memory there.
 1. **"Lane" means whatever carries a lane name** (T1, T8…). Single-use readers that nobody
    dispatched are not lanes: they get counted in a single box. Without that, twenty helper boxes
    would show up, burying the two that matter.
-2. **Warnings for the owner can come out empty, and that is not a bug.** The dashboard looks for the
-   alerts the main program marks as "a person has to decide this" (`for_human`), and today the
-   ledger stores its alerts **without** that mark: it comes out of `raiseAlert()` in
-   `scripts/orchestrator-control.js`, which does not copy it on saving. While that stays that way,
-   the section says so in plain words and points to the log. Fixing it means touching the main
-   program, and that is another lane.
+2. **"Alerts for the owner" tells "none" from "no data".** The dashboard looks for the alerts the main
+   program marks as "a person has to decide this" (`for_human`), and that mark is stored only when it is
+   true. If none of the last 24 hours carries it, the section says "None in the last 24 hours" and how
+   many alerts there were in total. "No data" is only for a ledger that carries no list of alerts.
 3. **The page has neither JavaScript nor web addresses.** It collapses with `<details>`, which is
    plain HTML, and any address that shows up in the ledger gets defused (`link→…`): it is a local
    file that still has to open even with the Wi-Fi down.

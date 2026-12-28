@@ -12,7 +12,8 @@
  *   (d) the second run changes nothing (folder hash equal), a target with
  *       other content is not overwritten, and the source is never touched;
  *   (e) `--check` writes nothing;
- *   (f) a lane with nothing exits with 2; a usage error, with 1.
+ *   (f) a lane with nothing exits with 2; a usage error, with 1;
+ *   (g) the receipt named the same as its brief is archived as receipt.md.
  * And TWO MUTANTS: the script without the 300 KB cap has to turn (c) red, and without the
  * suite-`.out` filter it has to turn (b) red. A test that cannot fail proves nothing.
  *
@@ -31,6 +32,7 @@ const SKILL = process.env.ORQ_HOOK
   ? path.dirname(path.dirname(process.env.ORQ_HOOK)).replace(/\\/g, '/')
   : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..').replace(/\\/g, '/');
 const SCRIPT = `${SKILL}/scripts/evidence.js`;
+if (!fs.existsSync(SCRIPT)) { console.error(`I CANNOT TEST: ${SCRIPT} does not exist${process.env.ORQ_HOOK ? ' (ORQ_HOOK says so)' : ''}`); process.exit(1); }
 
 let ok = 0, bad = 0;
 const assertOk = (name, cond, detail) => {
@@ -202,6 +204,16 @@ async function battery(script, label) {
   const f7 = run(script, ['--lane', 'T7', '--root', j.root, '--target', dest3, '--codex-out', j.codex]);
   add('f', '(f) with a link/junction in docs/evidence it exits 1 and writes nothing outside',
     hasLink && f7.code === 1 && fs.readdirSync(outside).length === 0, `link ${hasLink} exit ${f7.code}`);
+  // (g) A receipt WITH ITS TOPIC: the one named the SAME as its brief is archived as receipt.md; a `T9-draft.md` about
+  // something else is not. It goes last: it adds files to the source, whose fingerprint was already checked above.
+  put(path.join(j.root, '.orchestrator', 'briefs', 'T9-table.md'), '# T9 brief\n');
+  put(path.join(j.root, '.orchestrator', 'receipts', 'T9-draft.md'), '# draft T9\n');
+  put(path.join(j.root, '.orchestrator', 'receipts', 'T9-table.md'), '# receipt T9\n');
+  const g1 = run(script, ['--lane', 'T9', '--root', j.root, '--target', j.dest, '--codex-out', j.codex]);
+  const t9 = path.join(j.dest, 'docs', 'evidence', 'T9');
+  add('g', '(g) `receipts/T9-table.md` (same name as its brief) is archived as receipt.md, and `T9-draft.md` is not',
+    g1.code === 0 && read(path.join(t9, 'receipt.md')) === '# receipt T9\n' &&
+    !(exists(t9) && fs.readdirSync(t9).some((n) => /draft/.test(n))), `exit ${g1.code}: ${g1.out.slice(0, 300)}`);
   return r;
 }
 
@@ -347,15 +359,15 @@ async function batteryT55(script, label) {
   const p2 = run(script, ['--where', '--target', repoOk], withGh('403'));
   add('T59b', '(T59b) CONTROL: --where with gh→403 WITHOUT the GitHub Pro text exits 3 ("treated as protected"): only that 403 counts as not protected',
     p2.code === 3 && /local only/.test(p2.out) && /treated as protected/.test(p2.out), `exit ${p2.code}: ${p2.out.slice(0, 250)}`);
-  // And a 403 that starts the same ("Upgrade to GitHub Pro …") but is NOT the plan's whole phrase → stays at 3 (Codex T59-r1).
+  // And a 403 that starts the same ("Upgrade to GitHub Pro …") but is NOT the plan's whole phrase → stays at 3.
   const p3 = run(script, ['--where', '--target', repoOk], withGh('403almost'));
   add('T59c', '(T59c) CONTROL: a 403 "Upgrade to GitHub Pro to use this endpoint" (without "or make this repository public") exits 3: the whole phrase is needed',
     p3.code === 3 && /treated as protected/.test(p3.out), `exit ${p3.code}: ${p3.out.slice(0, 250)}`);
-  // …nor the plan's phrase with ANOTHER error glued after it (Codex T59-r2).
+  // …nor the plan's phrase with ANOTHER error glued after it.
   const p4 = run(script, ['--where', '--target', repoOk], withGh('403glued'));
   add('T59d', '(T59d) CONTROL: the plan\'s phrase with another error glued on ("…public; authentication failed (HTTP 403)") exits 3: the line has to be that whole answer',
     p4.code === 3 && /treated as protected/.test(p4.out), `exit ${p4.code}: ${p4.out.slice(0, 250)}`);
-  // …nor with ANOTHER error on an EARLIER line of stderr: the whole stderr has to be that line (Codex T59-r4).
+  // …nor with ANOTHER error on an EARLIER line of stderr: the whole stderr has to be that line.
   const p5 = run(script, ['--where', '--target', repoOk], withGh('403earlier'));
   add('T59e', '(T59e) CONTROL: an error on an EARLIER line ("authentication failed (HTTP 403)") and then the plan\'s phrase exits 3: the whole stderr has to be that answer',
     p5.code === 3 && /treated as protected/.test(p5.out), `exit ${p5.code}: ${p5.out.slice(0, 250)}`);

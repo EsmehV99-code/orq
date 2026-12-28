@@ -13,7 +13,7 @@
  * timeouts). They are here so they do not come back.
  */
 import { fileURLToPath } from 'node:url';
-import { spawnSync, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -23,6 +23,7 @@ import path from 'node:path';
 // has to be tested (a lane carries it in its worktree). Without the variable, the
 // script that sits next to this file is tested: the tree this suite lives in.
 const HOOK = process.env.ORQ_HOOK || fileURLToPath(new URL('../scripts/orchestrator-control.js', import.meta.url));
+if (!fs.existsSync(HOOK)) { console.error(`I CANNOT TEST: ${HOOK} does not exist${process.env.ORQ_HOOK ? ' (ORQ_HOOK says so)' : ''}`); process.exit(1); }
 const CEILING_MS = 15000; // the tightest timeout it is wired with
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orch-adv-'));
@@ -46,7 +47,9 @@ const probe = (name, fn) => {
   const t0 = Date.now();
   let r;
   try { r = fn(); } catch (e) { r = { code: 'EXCEPTION ' + e.message }; }
-  const ms = Date.now() - t0;
+  // The ceiling is the HOOK's: if the case launched it, what counts is what the hook took, not preparing the case (a
+  // whole `start` in another process). With the machine loaded, that preparation gave false reds.
+  const ms = r && r.ms !== undefined ? r.ms : Date.now() - t0;
   const good = r.code === 0 && ms < CEILING_MS;
   if (!good) bad++;
   console.log(`  ${good ? 'OK   ' : 'FAIL '} ${name.padEnd(52)} exit=${r.code} ${ms}ms`);
@@ -64,12 +67,13 @@ const ev = (extra = {}) => JSON.stringify({
 // state and warned them at every turn close). Launching from the temp repo, the
 // fallback lands inside it and is deleted with everything else.
 const launch = (input, env = {}) => {
+  const t0 = Date.now();
   const r = spawnSync('node', [HOOK], {
     input, encoding: 'utf8', windowsHide: true, timeout: 60000,
     cwd: repo,
     env: { ...process.env, ...env },
   });
-  return { code: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
+  return { code: r.status, stdout: r.stdout || '', stderr: r.stderr || '', ms: Date.now() - t0 };
 };
 
 console.log('\nA. HOSTILE INPUTS');
@@ -448,7 +452,7 @@ const goodCli = spawnSync('node', [HOOK, 'selftest'], {
 inv('...and it exits 0 when everything passes', goodCli.status === 0);
 
 console.log('\nG. T65: THE CHECK OF THE FIXED RULES (F1 · F2 · F3) DOES NOT GET IN THE WAY');
-// Since 4-Nov `validate --brief` demands the owner's three fixed rules in
+// `validate --brief` demands the owner's three fixed rules in
 // "## Decisions already made". What is tested here is not that it DETECTS (that is in the
 // other suite, block T65): it is tested that with hostile inputs it ANSWERS —exit 0
 // or 1, never crashed or hung— and within the ceiling.
@@ -497,22 +501,25 @@ console.log('\nG. T65: THE CHECK OF THE FIXED RULES (F1 · F2 · F3) DOES NOT GE
   validateAdv('NUL, BOM and bidi in the section', '﻿- F1 · a\u0000\n- F2 · b‮\n- F3 · c', 0);
   // The section completely empty.
   validateAdv('empty «Decisions already made» section', '', 1);
-  // LONG LINES OF SPACES (Codex gpt-5.6-sol, round 3 of T65, HIGH; measured by the orchestrator:
+  // LONG LINES OF SPACES (Codex gpt-5.6-sol, round 3 of T65, HIGH; measured:
   // with the earlier expression 1,000 spaces = 196 ms, 3,000 = 5 s, 6,000 did not finish in 60 s).
   // End to end: 100,000 spaces + "x" between the three marks → accepts, within the ceiling.
   validateAdv('100,000 spaces + «x» between the marks',
     '- F1 · a\n' + ' '.repeat(100000) + 'x\n- ' + ' '.repeat(100000) + 'F2 · b\n- F3 · c', 0);
-  // And IN PROCESS, without the cost of starting node: the reader of the fixed rules in <100 ms with
-  // 6,000 and with 200,000 spaces, in the three positions where the old expression got stuck.
-  const { itemBody, briefFixedRules, linesOutsideFence } = createRequire(import.meta.url)(HOOK);
+  // And IN PROCESS, without the cost of starting node: the reader of the fixed rules with 6,000 and with
+  // 200,000 spaces, in the three positions where the old expression got stuck. The cap was 100 ms and gave false
+  // reds with the machine loaded (up to 151 ms; 2-20 is usual). It is 2 s: a reader that gets stuck goes over 50 s
+  // already with 100,000 spaces (measured with `/\s+$/`).
+  const LINEAR_CAP_MS = 2000;
+  const { itemBody, briefFixedRules, linesOutsideFence, proveCommand, proveDeclaration } = createRequire(import.meta.url)(HOOK);
   for (const n of [6000, 200000]) {
     const lines = [' '.repeat(n) + 'x', '- ' + ' '.repeat(n) + 'F1', '- **' + ' '.repeat(n) + 'F2 · b', ' '.repeat(n) + '- F3 — does not apply:'];
     const t0 = Date.now();
     const r = briefFixedRules(lines.join('\n'));
     const c = itemBody(lines[0]);
     const ms = Date.now() - t0;
-    inv(`in process: ${n} spaces in four line shapes → ${ms} ms (<100) and reads right (F2 present, F3 broken)`,
-      ms < 100 && r.present.has('F2') && r.broken.some((x) => x.rule === 'F3') && c === 'x');
+    inv(`in process: ${n} spaces in four line shapes → ${ms} ms (<${LINEAR_CAP_MS}) and reads right (F2 present, F3 broken)`,
+      ms < LINEAR_CAP_MS && r.present.has('F2') && r.broken.some((x) => x.rule === 'F3') && c === 'x');
   }
   // The closing fence with text after it does NOT close (Codex, round 3 of T65, HIGH): `linesOutsideFence` in process.
   inv('in process: "``` comment" does not close the fence; "```   " does',
@@ -539,6 +546,88 @@ console.log('\nG. T65: THE CHECK OF THE FIXED RULES (F1 · F2 · F3) DOES NOT GE
     inv(`prove in process: ${n} spaces → ${ms} ms (<${LINEAR_CAP_MS}) and reads right (the reason, two orders and a line that is not one)`,
       ms < LINEAR_CAP_MS && !!said && /reason/.test(said.reason || '') && !!orders[0] && !!orders[1] && orders[2] === null);
   }
+}
+
+console.log('\nH. THE OUTPUT ARRIVES WHOLE, ON macOS TOO');
+// On macOS what is written to a pipe goes out LATER, and a `process.exit()` right behind throws away whatever is
+// missing. Measured there: 20 out of 20 outputs of 20 KB cut at 8,192 bytes, so a terminal came back from compacting
+// with half its handover sheet and no warning. On Windows the pipe is synchronous and the cut does NOT show, so each
+// case is tested TWICE:
+//   · with the real pipe: on macOS it goes red if somebody puts `process.exit` back;
+//   · with a SIMULATED slow pipe (it writes one turn later): it goes red on ANY system.
+{
+  const DASHBOARD = path.join(path.dirname(HOOK), 'dashboard.js');
+  const EVIDENCE = path.join(path.dirname(HOOK), 'evidence.js');
+  const slow = path.join(root, 'slow-pipe.js');
+  fs.writeFileSync(slow, 'const w = process.stdout.write.bind(process.stdout);\n' +
+    'process.stdout.write = (t, c, f) => { setImmediate(() => w(t, c, f)); return true; };\n');
+  const runWith = (simulated, bin, args, input) => spawnSync(process.execPath,
+    [...(simulated ? ['--require', slow] : []), bin, ...args],
+    { cwd: repo, input, encoding: 'utf8', windowsHide: true, timeout: 30000, maxBuffer: 64 * 1024 * 1024 });
+
+  // A handover sheet of ~13 KB and a ledger of ~250 KB (more than the 64 KB gap of a pipe).
+  const setUp = () => {
+    reactivate();
+    const L = JSON.parse(fs.readFileSync(ledger, 'utf8'));
+    const sheet = path.join(repo, '.orchestrator', 'handovers', 'HANDOVER-h30-20260101-0000.md');
+    fs.mkdirSync(path.dirname(sheet), { recursive: true });
+    fs.writeFileSync(sheet, '# HANDOVER\n\n## 1. MANDATE\n' + ('line áéíóú ' + 'x'.repeat(100) + '\n').repeat(110) +
+      '\n## 9. WARNINGS\n- END-OF-THE-HANDOVER\n');
+    L.sessions = { 'ses-h30': { handover_written: sheet, context_tokens: 100000 } };
+    L.alerts = Array.from({ length: 250 }, (_, i) => ({ at: new Date().toISOString(), gate: 'own_load', mode: 'OBSERVE', text: `alert ${i} ` + 'y'.repeat(900) }));
+    fs.writeFileSync(ledger, JSON.stringify(L));
+  };
+  const compacted = JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact', cwd: repo, session_id: 'ses-h30' });
+  const wholeSheet = (simulated, bin = HOOK) => {
+    setUp();
+    const r = runWith(simulated, bin, [], compacted);
+    let text = ''; try { text = JSON.parse(r.stdout).hookSpecificOutput.additionalContext; } catch { /* cut: it is not JSON */ }
+    return { good: r.status === 0 && Buffer.byteLength(r.stdout) > 8192 && text.includes('END-OF-THE-HANDOVER'), bytes: Buffer.byteLength(r.stdout || '') };
+  };
+  const wholeLedger = (simulated, bin = HOOK) => {
+    setUp();
+    const r = runWith(simulated, bin, ['status', '--json']);
+    let n = 0; try { n = JSON.parse(r.stdout).alerts.length; } catch { /* cut: it is not JSON */ }
+    return { good: r.status === 0 && Buffer.byteLength(r.stdout) > 200000 && n === 250, bytes: Buffer.byteLength(r.stdout || '') };
+  };
+  for (const simulated of [false, true]) {
+    const how = simulated ? 'simulated slow pipe' : 'real pipe';
+    const a = wholeSheet(simulated);
+    inv(`${how}: a handover sheet of more than 8 KB arrives down to its last line (${a.bytes} bytes)`, a.good);
+    const b = wholeLedger(simulated);
+    inv(`${how}: \`status --json\` of more than 200 KB arrives whole and can be read (${b.bytes} bytes)`, b.good);
+    for (const [name, bin] of [['dashboard.js', DASHBOARD], ['evidence.js', EVIDENCE]]) {
+      const r = runWith(simulated, bin, ['--help']);
+      inv(`${how}: the help of ${name} arrives whole`, r.status === 0 && /^usage: node/.test(r.stdout) && r.stdout.length > 500);
+    }
+  }
+
+  // THE OTHER SIDE: if the reader closes early (`status | head -1`), that is not a failure of the program. With
+  // `process.exit` it never showed; removing it and nothing else made it exit with 1 and a dump (measured).
+  const closesEarly = (bin, args) => new Promise((res) => {
+    const h = spawn(process.execPath, [bin, ...args], { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    h.stdout.destroy();
+    let err = ''; h.stderr.on('data', (d) => { err += d; });
+    h.on('close', (code) => res({ code, err }));
+  });
+  setUp();
+  for (const [name, bin, args] of [['status --json', HOOK, ['status', '--json']], ['dashboard.js', DASHBOARD, ['--help']], ['evidence.js', EVIDENCE, ['--help']]]) {
+    const r = await closesEarly(bin, args);
+    inv(`${name}: if the reader closes early, it exits 0 and quiet`, r.code === 0 && r.err === '');
+  }
+
+  // THE MUTANTS: if somebody undoes either half, this has to go red.
+  const TAIL = /process\.on\('uncaughtException', \(\) => \{\}\);\nprocess\.exitCode = code;\n/;
+  inv('(scaffold) the end of the program is the one the mutants know how to break', TAIL.test(source.replace(/\r\n/g, '\n')));
+  const mutate = (name, tail) => {
+    const f = path.join(root, name); fs.writeFileSync(f, source.replace(/\r\n/g, '\n').replace(TAIL, tail)); return f;
+  };
+  const withExit = mutate('mut-exit.js', 'process.exit(code);\n');
+  inv('MUTANT with `process.exit`: the slow pipe loses the sheet and the ledger',
+    !wholeSheet(true, withExit).good && !wholeLedger(true, withExit).good);
+  setUp();
+  const noNet = await closesEarly(mutate('mut-no-net.js', 'process.exitCode = code;\n'), ['status', '--json']);
+  inv('MUTANT without the net for the reader that leaves: it no longer exits 0 and quiet', noNet.code !== 0 || noNet.err !== '');
 }
 
 try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* the OS may hold the .git */ }

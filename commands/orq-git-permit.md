@@ -5,7 +5,11 @@ description: Grants or revokes the permit for a lane to run git commit, git push
 
 The owner asked to grant (or revoke) the GIT permit. Do EXACTLY this, without explaining anything first:
 
-1. From the root of the orchestrated repo, run, both lines in ONE command (the first one finds the
+1. Run it in the SAME folder where the session is, without any `cd`. FIRST check that this folder belongs to
+   the orchestrated repo: `git rev-parse --path-format=absolute --git-common-dir`, run in the session's folder,
+   has to give the same as in the repo of the program you are running. If it does NOT match, run nothing and tell
+   the owner in one line: "your keystroke fell in the repo `<which>`; type it again with the session inside
+   `<orchestrated repo>`". If it matches, run right there, both lines in ONE command (the first one finds the
    skill: as a plugin, Claude Code fills `${CLAUDE_PLUGIN_ROOT}` in with the plugin's absolute folder;
    installed by hand that variable is empty in the shell, so `$ORQ` is `~/.claude/skills/orq`, or the one
    under `$CLAUDE_CONFIG_DIR`; only an absolute folder holding the skill's script is taken (`/…`, or
@@ -36,6 +40,9 @@ node "$ORQ/scripts/orchestrator-control.js" allow-git --scope git --revoke
      typed by them less than 2 minutes ago in this session. An agent cannot give it to itself. If it
      prints `NOT GRANTED`, that is what it is: there was no keystroke from the owner, ask them to type it
      themselves.
+   - The keystroke is noted in the repo where the SESSION is, and `allow-git` looks for it in the repo it is run
+     from. That is why it is run in the session's folder and without `cd`: if the session was in another repo,
+     the keystroke fell there and here it does not count.
    - With a permit, a lane commits and pushes ONLY on its own exclusive branch and worktree: never with
      `--force`, never deleting branches, and never to `main`, `master` or `develop`. That warns even
      with a permit.

@@ -358,6 +358,8 @@ function git(args, cwd, options) {
       stdio: [options && options.input !== undefined ? 'pipe' : 'ignore', 'pipe', 'ignore'],
       input: options ? options.input : undefined,
       maxBuffer: (options && options.maxBuffer) || 4 * 1024 * 1024,
+      // A `git status` cut by the time limit left `index.lock` behind, and the person's next `git add` failed.
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
     });
     // `noTrim`: for outputs with fixed positions (`status --porcelain -z`), where
     // trim() ate the leading space of the first record and shifted the name
@@ -7052,7 +7054,7 @@ function checkZero(L, p, command, output, input) {
 /* A RED IS NOT YOURS UNTIL YOU CHECK IT. On 09-21 three lanes of this very skill
  * —and an orchestrator of another project— chased for half an hour a red test
  * that belonged to the ENVIRONMENT: CRLF in a newborn worktree, failures that
- * were ALREADY in `master`, or the suite testing the INSTALLED copy of the script
+ * were ALREADY in `master`, or the suite testing another copy of the script
  * instead of the worktree's. The pattern repeats because the agent attributes
  * causality to the only change it knows: its own.
  *
@@ -7269,10 +7271,10 @@ function eventActor(input) {
 }
 
 /** WHICH COPY of the script was tested: the no. 1 trap of all the lanes. Without
- *  `ORQ_HOOK`, the suite falls back to the INSTALLED script and the red (or the
- *  green) belongs to another file. It is read from the command itself —the only
- *  thing the hook sees of the child— and, if the command does not say it, from the
- *  hook's own environment. */
+ *  `ORQ_HOOK`, the suite tests the skill of the folder of ITS file: if that is not
+ *  yours, the red (or the green) belongs to another script. It is read from the
+ *  command itself —the only thing the hook sees of the child— and, if the command
+ *  does not say it, from the hook's own environment. */
 function testedTarget(cmd) {
   // THE CLEAN COMMAND IS LOOKED AT, not the raw one. `echo "ORQ_HOOK=C:/fake.js" && ORQ_HOOK=C:/real.js node …`
   // attributed the run to the FAKE copy: the text that is only printed beat the
@@ -7293,7 +7295,7 @@ function normalizeTargetPath(r) { return String(r === undefined || r === null ? 
  *
  *  That MISSING counts as unknown is from Codex `gpt-5.6-sol` (round 1 of T7,
  *  HIGH) and he is right: if the base declares the worktree's script and the run
- *  does not say what it executed, the INSTALLED copy may have run — which is
+ *  does not say what it executed, another copy may have run — which is
  *  exactly the incident this gate exists to prevent. It costs a few extra
  *  "unknown", and it comes cheap: the warning still asks the two questions, and
  *  for the comparison to work it is enough to put `ORQ_HOOK=…` in front of the
@@ -7309,7 +7311,7 @@ function compareWithBase(L, suite, ids, cwd, target) {
   if (!base.target || !target) {
     return { present: true, unknown: true, reason: !base.target
       ? 'the baseline was saved without declaring WHICH COPY of the script it tested (`baseline --save … --target <path>`)'
-      : 'this command does not say which copy it ran: put `ORQ_HOOK=<path>` in front and repeat, or the INSTALLED copy may have run' };
+      : 'this command does not say which copy it ran (without `ORQ_HOOK`, the one in the folder of its file): put `ORQ_HOOK=<path>` in front and repeat' };
   }
   if (normalizeTargetPath(base.target) !== normalizeTargetPath(target)) {
     return { present: true, unknown: true, reason: `the base tested ${base.target} and this tested ${target}` };
@@ -7411,7 +7413,7 @@ function checkRepeatedRed(L, p, command, output, input, isBackground) {
   const sample = r.ids.slice(0, 3).map((i) => i.slice(0, 70)).join(' · ');
   let txt = `Second run of ${suite.name} with the SAME ${r.ids.length} failures (${sample}${r.ids.length > 3 ? ' …' : ''}). ` +
     `Before touching more code: which copy was run? ` +
-    (target ? `(ORQ_HOOK = ${target} — check it, do not assume it) ` : '(no `ORQ_HOOK` in sight: the INSTALLED copy may have been tested and not your worktree\'s) ') +
+    (target ? `(ORQ_HOOK = ${target} — check it, do not assume it) ` : '(without `ORQ_HOOK`, the suite tests the skill of the folder of its file: check that it is yours) ') +
     `is it just as red WITHOUT your change, in an isolated copy? Compare with the baseline (\`baseline --view\`).`;
   const cmp = compareWithBase(L, suite, r.ids, cwd, target);
   if (!cmp.present) {
@@ -10395,7 +10397,8 @@ function contextNoteText(input, cwd) {
   const branch = git(['branch', '--show-current'], cwd);
   const status = git(['status', '--short'], cwd);
   const dirty = status === null ? null : status.split('\n').filter(Boolean).slice(0, 15);
-  const stat = git(['diff', '--stat'], cwd);
+  // `git diff` locks the index too (to save new dates) and ignores GIT_OPTIONAL_LOCKS; without that, `--stat` says the same.
+  const stat = git(['-c', 'diff.autoRefreshIndex=false', 'diff', '--stat'], cwd);
   const diffSummary = stat === null ? null : (stat.split('\n').filter(Boolean).pop() || '');
   const hers = herMessages(input && input.transcript_path);
   const pending = pendingClaims(claimRealityKey(input));
@@ -13243,8 +13246,10 @@ function warnNoProgram() {
  *    is born; it covers the copy that keeps an old date). The folder accumulates
  *    those of all the batches, and the brief of three programs ago whose receipt was
  *    archived is not a live lane.
- *  - Receipt = `.orchestrator/receipts/T<n>.md` in that SAME folder, exact name.
- *    A receipt that stayed in the lane's worktree has not arrived.
+ *  - Receipt = `.orchestrator/receipts/T<n>.md` in that SAME folder, or the one with
+ *    the SAME name as its brief (`briefs/T15-table.md` → `receipts/T15-table.md`). A
+ *    `T<n>-draft.md` about something else does not count. A receipt that stayed in the
+ *    lane's worktree has not arrived.
  *  It returns the `T<n>` with no receipt, sorted. If the briefs folder exists
  *  but cannot be read, it says so as one more lane: not being able to look is not
  *  "nothing open". */
@@ -13256,15 +13261,19 @@ function lanesWithoutReceipt(L, ledgerPathL) {
   try { names = fs.readdirSync(briefsDir); }
   catch (e) { return (e && e.code === 'ENOENT') ? [] : ['(I could not read .orchestrator/briefs)']; }
   const receipts = new Set();
+  // Receipts with a topic, by their name in lowercase: they only deliver the brief with the same name.
+  const receiptsWithTopic = new Set();
   try {
     for (const n of fs.readdirSync(receiptsDir)) {
       const m = /^T(\d+)\.md$/i.exec(n);
-      if (!m) continue;
+      if (!m && !/^T\d+-[^\\/]*\.md$/i.test(n)) continue;
       // A receipt is a FILE. A folder or a broken link called "T9.md" delivers
       // nothing (Codex r2 of T46, HIGH). If it cannot be looked at, it does not count.
       let isFile = false;
       try { isFile = fs.statSync(path.join(receiptsDir, n)).isFile(); } catch (_) { isFile = false; }
-      if (isFile) receipts.add('T' + Number(m[1]));
+      if (!isFile) continue;
+      if (m) receipts.add('T' + Number(m[1]));
+      else receiptsWithTopic.add(n.toLowerCase());
     }
   } catch (_) { /* with no receipts folder: none has arrived */ }
   const since = Date.parse(L.created_at || L.started_at || '');
@@ -13274,7 +13283,7 @@ function lanesWithoutReceipt(L, ledgerPathL) {
     const m = /^T(\d+)-[^\\/]*\.md$/i.exec(n);
     if (!m) continue;
     const t = 'T' + Number(m[1]);
-    if (receipts.has(t)) continue;
+    if (receipts.has(t) || receiptsWithTopic.has(n.toLowerCase())) continue;
     let st;
     try { st = fs.statSync(path.join(briefsDir, n)); }
     catch (e) {
@@ -15836,7 +15845,7 @@ function cliMode(argv) {
             ? `Git permit (${scope}) NOT granted: ${cause}`
             : `Someone tried to grant the git permit (${scope}) without the owner typing it. It has NOT been granted.`,
           { scope, fresh_orders: fresh.length });
-        return { granted: false, fresh: fresh.length, cause };
+        return { granted: false, fresh: fresh.length, cause, ledger: p };
       }
       // IT IS CONSUMED: one key, one permit. Otherwise the same order would serve
       // to grant it again within the window.
@@ -15855,10 +15864,14 @@ function cliMode(argv) {
       return 1;
     }
     if (!r.granted) {
+      // SAY WHERE IT WAS LOOKED FOR. The hook notes the key in the ledger of the SESSION's repo, and here it is looked for
+      // in the one of the repo the COMMAND is run from; if they are not the same, the key fell into another ledger and
+      // this "I have not seen it" gave no clue at all. The ledger is only NAMED: other repos are not searched.
       process.stdout.write(
         `NOT GRANTED: only the owner gives this permit, by typing ${command}; an agent cannot give it to itself.\n` +
         `  I have not seen that key in the last ${HUMAN_ORDER_MS / 60000} minutes in this session.\n` +
-        `  Ask the owner to type ${command} in their terminal and run this again right away.\n`);
+        `  Ask the owner to type ${command} in their terminal and run this again right away.\n` +
+        `  I looked in the ledger ${r.ledger} (command run from ${cwd}); the key is noted in the repo where the session is.\n`);
       return 1;
     }
     process.stdout.write(
@@ -16354,5 +16367,11 @@ catch (e) {
 // exited with 0 even when it failed — a test incapable of failing. Found on
 // 2026-08-11 when the selftest itself started failing and kept saying it was fine.
 if (!IS_CLI && GLOBAL_MODE !== 'GATE') code = 0;
-process.exit(code);
+// NO `process.exit()`: on macOS what is written to a pipe goes out AFTERWARDS, and `process.exit()` threw away
+// whatever was left. Past 8,192 bytes the handoff sheet arrived cut short, without a word. With `exitCode` Node empties
+// the output and ends by itself; it does not hang, because everything here is synchronous (no timers, sockets or loose
+// children). And what happens AFTER `main()` does not change the code, as before: if the reader closes early
+// (`status | head -1`), Node throws an EPIPE that, without this line, would exit with 1 and a dump.
+process.on('uncaughtException', () => {});
+process.exitCode = code;
 }

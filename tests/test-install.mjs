@@ -24,6 +24,8 @@
  *   (g) different autoCompactWindow: warning with the owner's why, and the key does not change
  *   (h) agent installed WITHOUT the mark: it is not overwritten and it is warned
  *   (i) nothing in the scripts hardcodes a personal path; the default folder comes from os.homedir()
+ *   (p) the programs the skill uses and does NOT bring: --check names what is missing (exit 1 if it is needed, a WARNING
+ *       if it is optional); installing says it too; neither of them installs any
  * The mutants of the brief are run by the lane's evidence folder with ORCH_INSTALL pointing
  * at each mutated copy.
  *
@@ -98,14 +100,26 @@ const conf = (settings) => {
   if (settings !== undefined) fs.writeFileSync(path.join(d, 'settings.json'), settings);
   return d;
 };
-const run = (dir, ...args) => {
+// THE PROGRAMS THE SKILL USES AND DOES NOT BRING, as toys: this suite cannot depend on whether the machine has Codex or
+// `gh`. A folder with programs that only EXIST (the installer looks at whether they are there, it does not run them).
+const PROGRAMS_P = ['node', 'git', 'gh', 'codex'];
+const programs = (...names) => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'orq-T58-programs-'));
+  folders.push(d);
+  for (const n of names) fs.writeFileSync(path.join(d, process.platform === 'win32' ? `${n}.cmd` : n), '', { mode: 0o755 });
+  return d;
+};
+const runIn = (pathOfPrograms, dir, ...args) => {
   guardToy(dir);
   const r = spawnSync(process.execPath, [INSTALL, ...args, '--config-dir', dir], {
     encoding: 'utf8', windowsHide: true, timeout: 60000,
-    env: { ...process.env, CLAUDE_CONFIG_DIR: dir },
+    env: { ...process.env, PATH: pathOfPrograms, Path: pathOfPrograms, CLAUDE_CONFIG_DIR: dir },
   });
   return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
 };
+// The real ones go first (the version is read with the real `git`), and the toys cover whatever is missing.
+const FULL_PATH = `${process.env.PATH || ''}${path.delimiter}${programs(...PROGRAMS_P)}`;
+const run = (dir, ...args) => runIn(FULL_PATH, dir, ...args);
 const file = (dir) => path.join(dir, 'settings.json');
 const readJ = (dir) => { try { return JSON.parse(fs.readFileSync(file(dir), 'utf8')); } catch { return null; } };
 const bytes = (p) => { try { return fs.readFileSync(p); } catch { return null; } };
@@ -459,6 +473,26 @@ untouched('a number that would not survive rewriting', '{"x": 1e400}', 'number t
   });
   assertOk('(f2) install without the airbag config puts it in "3. Not done:"',
     ri.status === 0 && /^3\. Not done: .*I could not compare your autocompact/.test(summary(ri.stdout || '')[2] || ''), summary(ri.stdout || '').join(' | '));
+}
+
+/* (p) THE PROGRAMS THE SKILL USES AND DOES NOT BRING */
+{
+  const d = fullOf12();
+  const lineOf = (r, n) => (r.out.match(new RegExp(`^(?:OK|MISSING|WARNING) +program ${n}(?=:|$).*$`, 'm')) || [''])[0];
+  const wrong = (r) => r.out.match(/^(?:MISSING|DIFFERENT|COULD NOT|WARNING) .*program.*$/gm) || [];
+  const r0 = run(d, '--check');
+  assertOk('(p) with everything in place, --check names every program as OK and exits with 0',
+    r0.code === 0 && PROGRAMS_P.every((n) => lineOf(r0, n).startsWith('OK')), r0.out.slice(-900));
+  const r1 = runIn(programs('node', 'gh', 'codex'), d, '--check');
+  assertOk('(p) without `git` in the PATH: exits with 1, names it, says what it is for and that it is installed by hand', r1.code === 1 &&
+    /^MISSING .*measures.*by hand/.test(lineOf(r1, 'git')) && wrong(r1).length === 1, wrong(r1).join(' | ') || r1.out.slice(-600));
+  const r2 = runIn(programs('node', 'git'), d, '--check');
+  assertOk('(p) without `gh` or `codex`, which are optional: a WARNING for each that says what is lost, and it exits with 0', r2.code === 0 &&
+    /^WARNING .*Optional: .*PRs/.test(lineOf(r2, 'gh')) && /^WARNING .*Optional: .*review/.test(lineOf(r2, 'codex')) && wrong(r2).length === 2, wrong(r2).join(' | ') || r2.out.slice(-600));
+  const di = conf();
+  const ri = runIn(programs('node', 'codex'), di);
+  assertOk('(p) installing without `git`: exit 0, it says so in "3. Not done:", and mentions `gh` as optional outside it', ri.code === 0 &&
+    /^3\. Not done: .*program git/.test(summary(ri.out)[2] || '') && !/program gh/.test(summary(ri.out)[2] || '') && /program gh: .*Optional/.test(ri.out), summary(ri.out).join(' | '));
 }
 
 /* Extras: precedence of --config-dir and unknown option */

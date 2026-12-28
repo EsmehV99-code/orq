@@ -25,7 +25,7 @@ node "<skill>/scripts/install.js"
 node "<skill>/scripts/install.js" --check
 ```
 
-   and paste its result as is. Its code: 0 everything is there, 1 something is missing or differs, 2 could not check.
+   and paste its result as is. Its code: 0 everything is there, 1 something is missing or differs, 2 could not check. A `program` that comes out as `MISSING` or `WARNING` is NOT for you to install: the skill uses it but does not bring it, and its owner puts it in.
 
 4. Tell its owner the 5 lines of the `SUMMARY (for you):` block of the installer, copied, without rewriting them. Add that they should open a NEW terminal inside a git repo and type `/orq` to see "Orchestration RUNNING" (a terminal that is already open does not re-read `settings.json`).
 

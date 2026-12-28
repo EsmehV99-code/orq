@@ -270,14 +270,19 @@ function planLane(id, a, codexOut) {
   const skipped = [];
 
   const briefDir = path.join(orch, 'briefs');
+  let briefs = [];
   if (isDir(briefDir)) {
     const re = new RegExp(`^${id}(-[^/\\\\]*)?\\.md$`);
-    const briefs = fs.readdirSync(briefDir).filter((n) => re.test(n) && fs.lstatSync(path.join(briefDir, n)).isFile()).sort();
+    briefs = fs.readdirSync(briefDir).filter((n) => re.test(n) && fs.lstatSync(path.join(briefDir, n)).isFile()).sort();
     // There is almost always one. If there were two, the second does not overwrite the first.
     briefs.forEach((n, i) => copies.push({ rel: i === 0 ? 'brief.md' : `brief-${n}`, abs: path.join(briefDir, n) }));
   }
-  const receipt = path.join(orch, 'receipts', `${id}.md`);
-  if (fs.existsSync(receipt) && fs.lstatSync(receipt).isFile()) copies.push({ rel: 'receipt.md', abs: receipt });
+  // Receipt: `T<n>.md`, or the one with the SAME name as its brief (`T15-table.md`, as `close` accepts it). A
+  // `T<n>-draft.md` about something else is not the receipt.
+  const receipts = [`${id}.md`, ...briefs.filter((n) => n !== `${id}.md`)]
+    .map((n) => path.join(orch, 'receipts', n))
+    .filter((p) => fs.existsSync(p) && fs.lstatSync(p).isFile());
+  receipts.forEach((p, i) => copies.push({ rel: i === 0 ? 'receipt.md' : `receipt-${path.basename(p)}`, abs: p }));
 
   if (codexOut) {
     const names = fs.readdirSync(codexOut).sort();
@@ -455,5 +460,11 @@ function main(argv) {
   return withMaterial > 0 ? 0 : 2;
 }
 
-if (require.main === module) process.exit(main(process.argv.slice(2)));
+if (require.main === module) {
+  // No `process.exit()`: on macOS it cut the output through a pipe (the why of both lines, at the end of
+  // orchestrator-control.js).
+  const code = main(process.argv.slice(2));
+  process.on('uncaughtException', () => {});
+  process.exitCode = code;
+}
 module.exports = { main, CAP };

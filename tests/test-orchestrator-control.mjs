@@ -31,6 +31,7 @@ import path from 'node:path';
 // `~/.claude/skills/orq`): without it, a lane would see the green of the wrong
 // script, not the candidate's. (T1, 21-09.)
 const HOOK = process.env.ORQ_HOOK || fileURLToPath(new URL('../scripts/orchestrator-control.js', import.meta.url));
+if (!fs.existsSync(HOOK)) { console.error(`I CANNOT TEST: ${HOOK} does not exist${process.env.ORQ_HOOK ? ' (ORQ_HOOK says so)' : ''}`); process.exit(1); }
 let ok = 0, bad = 0;
 
 // The TOY settings folder the whole suite uses (see the comment on `fire`). It
@@ -11879,7 +11880,7 @@ console.log('\n61. T8 — `review`: three layers, bounded by HUNKS and a close b
       a ? a.text.slice(-260) : 'no alert');
   }
   // TARGET MISSING ON ONE SIDE: also UNKNOWN. If the base declares the worktree's
-  // script and the command does not say what it ran, the INSTALLED copy may have
+  // script and the command does not say what it ran, another copy may have
   // run — the exact incident this gate prevents. (Codex `gpt-5.6-sol`, round 1
   // of T7, HIGH: before, they were compared all the same.)
   clearState(repo);
@@ -11895,8 +11896,8 @@ console.log('\n61. T8 — `review`: three layers, bounded by HUNKS and a close b
     assert('(T7-21b) base WITH a target and a run that does not say which it ran: UNKNOWN, not "0 new"',
       !!a && /UNKNOWN COMPARISON/.test(a.text) && /this command does not say which copy it ran/.test(a.text)
       && !/\d+ persistent/.test(a.text), a ? a.text.slice(-320) : 'no alert');
-    assert('(T7-21c) …and the warning says the INSTALLED copy may have run',
-      !!a && /INSTALLED copy may have run/.test(a.text));
+    assert('(T7-21c) …and the warning says which copy a suite tests without `ORQ_HOOK`: the one in the folder of its file',
+      !!a && /the folder of its file/.test(a.text) && !/INSTALLED copy/.test(a.text), a ? a.text.slice(0, 420) : 'no alert');
   }
   // And the other way round: base saved WITHOUT declaring a target -> not compared either.
   clearState(repo);
@@ -13655,8 +13656,8 @@ for (const [bad, why] of [['../outside.md', 'with ".."'], ['docs/../../outside.m
     assert('T12 (A7-bis) ...and neither with a stretch that does not exist yet behind the link',
       e2.code === 1, e2.out.slice(0, 250));
   } else {
-    assert('T12 (A7-bis) (skipped: this machine does not let me create junctions)', true);
-    assert('T12 (A7-bis) (skipped: same)', true);
+    // A case that could not be tested is NOT an OK: it is said, and it goes red.
+    assert('T12 (A7-bis) the test link can be created (without it, both cases are NOT CHECKED)', false, path.join(repoT12, 'link'));
   }
 
   // (c) Paths with a COLON: drive-relative (`C:doc.md`) and NTFS alternate
@@ -15109,7 +15110,7 @@ console.log('\nT21. THE RECEIPTS REACH THE LEDGER AND THE SHEET');
 // pulse stays quiet (the lane lead adds the macOS ones).
 console.log('\nT22. THE PULSE WARNS ABOUT ORPHAN HOOKS (AND KILLS NOTHING)');
 if (process.platform !== 'win32') {
-  console.log('  (T22: Windows only; here the check is skipped silently)');
+  console.log('  NOT CHECKED  the whole of T22: it launches real Windows processes (on macOS, the query to /bin/ps is tested in T58)');
 } else {
   const { spawn } = await import('node:child_process');
   const mark22 = 't22-' + crypto.randomBytes(4).toString('hex');
@@ -15168,12 +15169,16 @@ if (process.platform !== 'win32') {
   try {
     // A REAL ORPHAN: an intermediate `node -e` launches the `detached` grandchild with
     // the fake hook path as an argument, writes its PID and exits.
-    const inter = spawnSync(process.execPath, ['-e',
-      "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)',process.argv[1]]," +
-      "{detached:true,stdio:'ignore',windowsHide:true});c.unref();process.stdout.write(String(c.pid))",
-      fake22('orphan')], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
-    const pidH = Number(String(inter.stdout || '').trim());
-    if (Number.isSafeInteger(pidH) && pidH > 0) ourPids.push(pidH);
+    const orphan22 = (q) => {
+      const inter = spawnSync(process.execPath, ['-e',
+        "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)',process.argv[1]]," +
+        "{detached:true,stdio:'ignore',windowsHide:true});c.unref();process.stdout.write(String(c.pid))",
+        fake22(q)], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+      const pid = Number(String(inter.stdout || '').trim());
+      if (Number.isSafeInteger(pid) && pid > 0) ourPids.push(pid);
+      return { inter, pid };
+    };
+    const { inter, pid: pidH } = orphan22('orphan');
     // AND ONE WITH A LIVE PARENT: the parent is this very test process.
     liveChild = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)', fake22('with-parent')],
       { stdio: 'ignore', windowsHide: true });
@@ -15257,7 +15262,7 @@ if (process.platform !== 'win32') {
     // the price is ~57 passing `conhost.exe` while this section lasts.
     const pingE = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'PING.EXE');
     const childrenE = [];
-    let now22 = new Date().toISOString();
+    let now22 = new Date().toISOString(), pidN = 0;
     try {
       for (let i = 0; i < 58; i++) {
         const h = spawn(pingE, ['-n', '600', '127.0.0.1'], { stdio: 'ignore', windowsHide: true });
@@ -15266,17 +15271,23 @@ if (process.platform !== 'win32') {
       }
       const pidsE = childrenE.map((h) => h.pid).filter((n) => Number.isSafeInteger(n) && n > 0 && n !== pidH);
       for (let t = 0; t < 50 && !pidsE.every(alive22); t++) await new Promise((done) => setTimeout(done, 100));
+      // THE NEW ONE IS BORN AFTER the 58. Windows reuses PIDs: if one of them inherited that of the dead parent of
+      // `pidH`, the pulse saw a live parent and did not warn (a loose red on GitHub's machines, where PIDs are low and
+      // repeat soon). `pidH` goes in as already warned, and last, so that the only new one is `pidN`.
+      pidN = orphan22('new').pid;
       clearState(repo);
       now22 = new Date().toISOString();
-      edit22((L) => { L.orphans_warned = pidsE.map((pid) => ({ pid, at: now22 })); });
+      edit22((L) => { L.orphans_warned = [...pidsE, pidH].map((pid) => ({ pid, at: now22 })); });
       const e = pulse22();
       const list = warned22() || [];
       const aliveE = pidsE.filter(alive22).length;
       // It is enough that MORE than 50 remain alive (the new one pushes the oldest out).
       assert22('T22 (e) cap 50: with more than 50 warned live ones (PIDs manufactured by the test) + a new one, the list stays at 50 and the new one goes last', e,
-        pidsE.length > 50 && aliveE > 50 && e.code === 0 && names22(e.out, pidH) && list.length === 50 &&
-        list[list.length - 1].pid === pidH, `children=${pidsE.length} alive=${aliveE} list=${list.length} last=${JSON.stringify(list[list.length - 1])}`);
+        pidsE.length > 50 && aliveE > 50 && e.code === 0 && names22(e.out, pidN) && list.length === 50 &&
+        list[list.length - 1].pid === pidN, `children=${pidsE.length} alive=${aliveE} list=${list.length} new=${pidN} last=${JSON.stringify(list[list.length - 1])}`);
     } finally {
+      // It is closed NOW and leaves the list: killing it by its PID at the end of the section could hit another process.
+      if (pidN) { try { process.kill(pidN); } catch { /* it was no longer there */ } ourPids.splice(ourPids.indexOf(pidN), 1); }
       const exits = childrenE.map((h) => (h.exitCode !== null || h.signalCode !== null || !h.pid)
         ? Promise.resolve() : new Promise((done) => h.once('exit', done)));
       for (const h of childrenE) { try { h.kill(); } catch { /* already dead */ } }
@@ -16711,6 +16722,23 @@ console.log('\nT46 — close refuses to close with live lanes (under its own loc
     receipt46(r, 'T9.md');
     const c2 = close46(r);
     assert('T46 (b) with `receipts/T9.md` present the lane no longer counts, and `SPLIT-PLAN-T9.md`/`H1-…`/`T12.md`/`T12_notes.md` are not lanes: it closes',
+      c2.status === 0 && /^CLOSING of the program/.test(c2.stdout) && !!read46(r).closed_at,
+      `exit=${c2.status} «${(c2.stdout || '').slice(0, 200)}»`);
+  }
+  {
+    // A receipt WITH ITS TOPIC: the one named the SAME as its brief delivers too. Before,
+    // `briefs/T7-table.md` + `receipts/T7-table.md` gave "no receipt: T7". A
+    // `T7-draft.md` about something else still does not count.
+    const r = newRepo46('repo-t46-topic');
+    brief46(r, 'T7-table.md');
+    receipt46(r, 'T7-draft.md');
+    const c = close46(r);
+    assert('T46 (b-topic) `receipts/T7-draft.md`, with a topic other than the brief `T7-table.md`, does NOT count: no receipt: T7',
+      c.status === 1 && /1 lane\(s\) with no receipt: T7\b/.test(c.stdout) && !read46(r).closed_at,
+      `exit=${c.status} «${(c.stdout || '').slice(0, 200)}»`);
+    receipt46(r, 'T7-table.md');
+    const c2 = close46(r);
+    assert('T46 (b-topic) `receipts/T7-table.md`, with the SAME name as its brief, delivers: it closes',
       c2.status === 0 && /^CLOSING of the program/.test(c2.stdout) && !!read46(r).closed_at,
       `exit=${c2.status} «${(c2.stdout || '').slice(0, 200)}»`);
   }
@@ -19067,6 +19095,87 @@ console.log('\nT63. `validate --brief` DEMANDS THE SECTIONS THAT `review --brief
     list63.status === 1 && /field "## Ghost section": MISSING/.test(list63.stdout), list63.stdout.slice(0, 600));
 }
 // ===== T63-END =====
+
+/* ------------------------------ T64. THE KEY IS NOTED WHERE THE SESSION IS */
+
+// The hook notes `/orq-git-permit` in the ledger of the repo where the SESSION is, and
+// `allow-git` looks for it in the one of the repo it is run from. If they are not the same,
+// the key "gets lost", and `NOT GRANTED` did not say where it had looked.
+console.log('\nT64. THE KEY IS NOTED WHERE THE SESSION IS: `allow-git` SAYS WHICH LEDGER IT LOOKED IN');
+{
+  const A64 = path.join(root, 'repo-t64-a'), B64 = path.join(root, 'repo-t64-b'), S64 = 'owner-session-t64';
+  for (const r of [A64, B64]) { fs.mkdirSync(r, { recursive: true }); git(['init', '-q', '.'], r); }
+  const subA64 = path.join(A64, 'sub');
+  fs.mkdirSync(subA64, { recursive: true });
+  const ledger64 = (r) => path.join(r, '.git', 'orchestrator-state.json');
+  const read64 = (r) => JSON.parse(fs.readFileSync(ledger64(r), 'utf8'));
+  const orders64 = (r, command) => (read64(r).human_orders || []).filter((o) => o && (!command || o.command === command)).length;
+  const permit64 = (r, scope) => Boolean((read64(r).git_permits || {})[scope]);
+  const cli64 = (args, r) => {
+    const x = cli(args, r, { CLAUDE_CODE_SESSION_ID: S64, ORCH_CONTROL_STATE: '' });
+    return { code: x.status, out: (x.stdout || '') + (x.stderr || '') };
+  };
+  /** The owner's key with the session in `r` (cwd of the event and of the process = `r`). */
+  const type64 = (r, command) => spawnSync('node', [HOOK], {
+    input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: r, session_id: S64, prompt: command }),
+    cwd: r, encoding: 'utf8', windowsHide: true, timeout: 30000,
+    env: { ...process.env, ORCH_CONFIG: NO_CONFIG, CLAUDE_CONFIG_DIR: TOY_SETTINGS, ORCH_CONTROL_STATE: '' },
+  });
+  const norm64 = (s) => String(s).replace(/\\/g, '/').toLowerCase();
+  for (const r of [A64, B64]) {
+    cli64(['start'], r);
+    const L = read64(r); L.owner_session = S64; fs.writeFileSync(ledger64(r), JSON.stringify(L));
+  }
+  for (const scope of ['git', 'merge']) {
+    const command = `/orq-${scope}-permit`;
+    type64(B64, command);
+    assert(`T64 (a) CONTROL: ${command} typed with the session in B is noted in B's ledger, not in A's`,
+      orders64(B64, command) === 1 && orders64(A64, command) === 0, `B=${orders64(B64, command)} A=${orders64(A64, command)}`);
+    // Run from a SUBFOLDER of A: that way the cwd is not contained in the ledger's path and its assertion proves something by itself.
+    const inA = cli64(['allow-git', '--scope', scope, '--order-from-owner', '10:35 key in B'], subA64);
+    assert(`T64 (b) \`allow-git --scope ${scope}\` run in A: NOT GRANTED, and it NAMES A's ledger, which is where it looked`,
+      inA.code === 1 && /NOT GRANTED/.test(inA.out) && inA.out.includes(command) && norm64(inA.out).includes(norm64(ledger64(A64))), inA.out.slice(0, 700));
+    assert('  ...and the folder it was run from, and why (the key is noted where the session is)',
+      norm64(inA.out).includes('command run from ' + norm64(subA64)) && /where the session is/i.test(inA.out), inA.out.slice(0, 700));
+    assert('  ...it does not name B, B\'s key is still there unspent, and neither A nor B is left with the permit',
+      !norm64(inA.out).includes(norm64(B64)) && orders64(B64, command) === 1 && !permit64(A64, scope) && !permit64(B64, scope), inA.out.slice(0, 700));
+  }
+  type64(A64, '/orq-git-permit');
+  const okA = cli64(['allow-git', '--scope', 'git', '--order-from-owner', '10:58 key in A'], A64);
+  assert('T64 (c) POSITIVE CONTROL: key in A and `allow-git` in A → GRANTED, and the key is spent',
+    okA.code === 0 && /git permit GRANTED: git/.test(okA.out) && permit64(A64, 'git') && orders64(A64, '/orq-git-permit') === 0, okA.out.slice(0, 400));
+}
+// ===== T64-END =====
+
+/* ------------------------------ T66. THE PROGRAM'S GIT DOES NOT LOCK THE INDEX */
+
+// `git status` holds `index.lock` while it looks for new files, to save what it has refreshed. The program cuts
+// its git at 3 s: in a repo that takes longer the lock was left behind, and the person's next `git add` said
+// "Unable to create index.lock: File exists" until somebody deleted it by hand. Here it is seen without waiting
+// for the cut: whoever takes the lock REWRITES the index when a file has a new date and the same content.
+console.log('\nT66. THE PROGRAM\'S GIT DOES NOT LOCK THE INDEX');
+{
+  const r66 = path.join(root, 'repo-t66'), S66 = 'owner-session-t66';
+  fs.mkdirSync(r66, { recursive: true });
+  git(['init', '-q', '.'], r66); git(['config', 'user.email', 't@t'], r66); git(['config', 'user.name', 't'], r66);
+  fs.writeFileSync(path.join(r66, 'a.txt'), 'same content\n'); git(['add', '-A'], r66); git(['commit', '-qm', 'base'], r66);
+  const env66 = { ...process.env, ORCH_CONFIG: NO_CONFIG, CLAUDE_CONFIG_DIR: TOY_SETTINGS, ORCH_CONTROL_STATE: '', CLAUDE_CODE_SESSION_ID: S66 };
+  delete env66.GIT_OPTIONAL_LOCKS;
+  cli(['start'], r66, { CLAUDE_CODE_SESSION_ID: S66, ORCH_CONTROL_STATE: '' });
+  const index66 = () => fs.readFileSync(path.join(r66, '.git', 'index')).toString('base64');
+  let day66 = 0;
+  const newDate = () => { const d = new Date(Date.UTC(2020, 0, ++day66)); fs.utimesSync(path.join(r66, 'a.txt'), d, d); return index66(); };
+  const before66 = newDate();
+  const compact66 = spawnSync('node', [HOOK], { cwd: r66, encoding: 'utf8', windowsHide: true, timeout: 60000, env: env66,
+    input: JSON.stringify({ hook_event_name: 'PreCompact', cwd: r66, session_id: S66, trigger: 'auto' }) });
+  const sheet66 = path.join(r66, '.git', 'orchestrator-handoff.md');
+  assert('T66 (a) the handoff sheet is written (it looks at `git status` and `git diff`) and the index is left as it was',
+    compact66.status === 0 && fs.existsSync(sheet66) && index66() === before66, `exit ${compact66.status}, sheet ${fs.existsSync(sheet66)}, index ${index66() === before66 ? 'the same' : 'REWRITTEN'}`);
+  const control66 = newDate();
+  execFileSync('git', ['status', '--short'], { cwd: r66, windowsHide: true, stdio: 'ignore', env: env66 });
+  assert('T66 (b) CONTROL: a `git status` by hand does rewrite it — (a) can fail', index66() !== control66);
+}
+// ===== T66-END =====
 
 /* ------------------------------------------------------------------- closing */
 

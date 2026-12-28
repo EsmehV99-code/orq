@@ -38,6 +38,7 @@ const SKILL = process.env.ORQ_HOOK
   ? path.dirname(path.dirname(process.env.ORQ_HOOK)).replace(/\\/g, '/')
   : HERE;
 const SCRIPT = `${SKILL}/scripts/orchestrator-control.js`;
+if (!fs.existsSync(SCRIPT)) { console.error(`I CANNOT TEST: ${SCRIPT} does not exist${process.env.ORQ_HOOK ? ' (ORQ_HOOK says so)' : ''}`); process.exit(1); }
 // `CLAUDE_CONFIG_DIR` overrides `~/.claude`, the same way `orchestrator-control.js`
 // itself respects it (T12, 2026-09-17). Without this, a toy install simulated with
 // that env var was silently checked against the REAL `~/.claude/settings.json`.
@@ -1146,6 +1147,44 @@ for (const t of ['test-orchestrator-control.mjs', 'test-orchestrator-control-adv
 // deleted. It did not blow up because the `||` short-circuited, but the day the doc lost
 // the new path —just what this assertion looks for— it would have given a `ReferenceError`
 // instead of a readable FAIL. (Codex gpt-5.6-sol, round 1 of T11, MEDIUM.)
+// EVERY suite tests the skill of ITS folder: with somebody's path written by hand, on another computer it would test
+// nothing, and in a worktree it would give the green of the INSTALLED copy.
+const SUITES_F = fs.readdirSync(`${SKILL}/tests`).filter((n) => /^test-.*\.mjs$/.test(n)).sort();
+const byHandF = (txt) => (txt.match(/^const (?:HOOK|SKILL\w*|SCRIPT\w*|REPO|DASHBOARD|INSTALL) = .*['"`][A-Za-z]:[\\/].*$/m) ||
+  txt.match(/^const (?:HOOK|SKILL|SCRIPT|REPO|DASHBOARD|INSTALL) = .*(?:homedir\(|USERPROFILE|env\.HOME\b).*$/m) || [null])[0];
+assert(`there are suites to look at (${SUITES_F.length})`, SUITES_F.length >= 6, SUITES_F.join(' '));
+for (const t of SUITES_F) {
+  const txt = read(`${SKILL}/tests/${t}`) || '';
+  assert(`${t} tests the skill of its own folder, with no path written by hand`, /import\.meta\.url/.test(txt) && byHandF(txt) === null, byHandF(txt) || 'it does not start from import.meta.url');
+}
+assert('  MUTANT: a fallback with somebody\'s path IS caught, and so is the installed copy looked for through the user folder',
+  byHandF("const HOOK = process.env.ORQ_HOOK || 'C:/Users/somebody/.claude/skills/orq/scripts/orchestrator-control.js';") !== null &&
+  byHandF("const SKILL = path.join(os.homedir(), '.claude/skills/orq');") !== null);
+// And if what has to be tested is NOT there, a suite skips nothing: it exits 1 and says which path is missing.
+// (`ORQ_INSIDE_F`: if one day it stopped stopping there, it must not launch itself without end.)
+if (!process.env.ORQ_INSIDE_F) {
+  const { spawnSync } = await import('node:child_process');
+  const missingF = path.join(os.tmpdir(), `orq-does-not-exist-${process.pid}`, 'scripts', 'orchestrator-control.js').replace(/\\/g, '/');
+  for (const t of SUITES_F.filter((n) => !/install|dashboard/.test(n))) {   // these two do not use ORQ_HOOK
+    const r = spawnSync(process.execPath, [`${SKILL}/tests/${t}`], { encoding: 'utf8', windowsHide: true, timeout: 20000, env: { ...process.env, ORQ_INSIDE_F: '1', ORQ_HOOK: missingF } });
+    const txt = `${r.stdout || ''}${r.stderr || ''}`.replace(/\\/g, '/');
+    assert(`${t}: if what has to be tested is not there, it exits 1 and says which path is missing`,
+      r.status === 1 && txt.includes(path.dirname(path.dirname(missingF)).replace(/\\/g, '/')) && !/ {2}OK {4}/.test(txt), `exit ${r.status} · ${txt.slice(0, 160)}`);
+  }
+}
+// GitHub runs ALL the suites, on both systems, and the README names them all: a new suite nobody writes down in both
+// places is a suite nobody runs.
+{
+  const named = (txt, re) => [...new Set([...String(txt || '').matchAll(re)].map((m) => `${m[1]}.mjs`))].sort().join(' ');
+  const ci = read(`${SKILL}/.github/workflows/tests.yml`) || '';
+  const inCi = (yml) => named(yml, /^\s*run: node tests\/(test-[\w-]+)\.mjs\s*$/gm);
+  assert('GitHub runs exactly the suites of tests/', inCi(ci) === SUITES_F.join(' '), `it runs: ${inCi(ci) || 'none'}`);
+  assert('  MUTANT: without the step of one of them, the assertion above says so', inCi(ci.replace(/^\s*run: node tests\/.*$/m, '')) !== SUITES_F.join(' '));
+  assert('  ...on Windows and on macOS, on every pull request and on every push to main',
+    /^\s*os: \[windows-latest, macos-latest\]/m.test(ci) && /^ {2}pull_request:/m.test(ci) && /^ {2}push:\s*\n\s*branches: \[main\]/m.test(ci));
+  const testing = (/^## Testing\s*$([\s\S]*?)(?=^## )/m.exec(read(`${SKILL}/README.md`) || '') || [])[1];
+  assert('the README names those same suites in «Testing»', named(testing, /`(test-[\w-]+)`/g) === SUITES_F.join(' '), named(testing, /`(test-[\w-]+)`/g) || 'none');
+}
 assert('the docs order running the tests by their real path',
   doc.includes('~/.claude/skills/orq/tests/test-orchestrator-control.mjs'));
 
@@ -1335,6 +1374,35 @@ console.log('\nI-bis. THE SKILL IS CALLED `orq` (T10, 2026-09-21)');
     commands.length === 5 &&
       commands.join(',') === 'dashboard.md,orq-batch-closed.md,orq-git-permit.md,orq-install.md,orq-merge-permit.md',
     commands.join(', ') || '(none)');
+
+  // THE KEY IS NOTED IN THE REPO OF THE SESSION: whoever runs `allow-git` from another folder loses it. Both commands
+  // order looking at the repo FIRST, before running anything, and running without `cd`.
+  const keyProblems = (t) => ['without any `cd`', 'git rev-parse --path-format=absolute --git-common-dir', 'your keystroke fell in the repo']
+    .filter((x) => t.indexOf(x) < 0 || t.indexOf(x) > t.indexOf('allow-git --scope'));
+  for (const n of ['orq-git-permit.md', 'orq-merge-permit.md']) {
+    const t = read(`${SKILL}/commands/${n}`) || '';
+    assert(`${n} orders checking that the session is in the orchestrated repo before running \`allow-git\``, keyProblems(t).length === 0, `missing or late: ${keyProblems(t).join(' · ')}`);
+    assert('  MUTANT: without that check, the assertion above says so', keyProblems(t.replace(/git rev-parse --path-format[^`]*/, '')).length > 0);
+  }
+  // THE GATE ON TRIAL: phase 1 had an exit criterion, but nobody to look at the warnings nor when. The reference says
+  // WHICH gate is on trial, and the batch close orders opening its warnings.
+  const batchTxt = read(`${SKILL}/commands/orq-batch-closed.md`) || '';
+  const onTrial = (/### The gate on trial[\s\S]*?\*\*On trial: `([a-z_]+)`/.exec(doc) || [])[1];
+  assert('the reference names ONE gate on trial, and the code has it on OBSERVE',
+    new RegExp(`^\\s{2}${onTrial}:\\s*'OBSERVE'`, 'm').test(script), `on trial: ${onTrial || '(none)'}`);
+  assert('  ...and /orq-batch-closed orders opening its warnings after closing and before stopping the pulse',
+    batchTxt.indexOf('The gate on trial') > batchTxt.indexOf('close --program') && batchTxt.indexOf('The gate on trial') < batchTxt.indexOf('TaskStop'));
+  // THE ORDER OF `prove.js` THAT THE TEMPLATE GIVES is one that `validate --brief` accepts: if they drift apart, a brief
+  // copied from the template would be rejected.
+  {
+    const { createRequire } = await import('node:module');
+    const { proveCommand } = createRequire(import.meta.url)(SCRIPT);
+    const template = read(`${SKILL}/references/brief-template.md`) || '';
+    const its = template.split('\n').map(proveCommand).filter(Boolean);
+    assert('the brief template orders the gate to be run with `prove.js`, in a form that `validate --brief` accepts', its.length === 1, its.join(' | ') || 'no order');
+    assert('  ...and the lane lead and the receipt verifier know what it is for',
+      (read(`${SKILL}/agents/lane-lead.md`) || '').includes('prove.js') && (read(`${SKILL}/agents/receipt-verifier.md`) || '').includes('orchestrator-proofs'));
+  }
 
   // T44: THE BATCH CLOSE NAMES ITS 8 STEPS, IN ORDER, AND DOES NOT FORCE OR DELETE BRUTALLY.
   // One fixed phrase per step; each one has to appear, and in this order (the first
@@ -1921,6 +1989,20 @@ console.log('\nT51. THE LIVE MAP (docs/map.html) NAMES THE REAL PIECES');
   };
   const gatesT51 = gatesOfT51(script);
   assert('T51: the script carries its GATES table to check the map against', gatesT51.length >= 5, `gates=${gatesT51.length}`);
+  // The map COUNTS them, and the suites (the cover, its same drawing, too): it said "4 suites" and "20 gates" with 6 and 23 there.
+  const suitesT51 = fs.readdirSync(path.join(SKILL, 'tests')).filter((f) => /^test-.*\.mjs$/.test(f)).length;
+  const badCountsT51 = (doc, whats) => {
+    const said = [...String(doc).matchAll(/\b(\d+) (suites|gates)\b/g)];
+    return [...whats.filter((w) => !said.some((m) => m[2] === w)).map((w) => `it does not say how many ${w}`),
+      ...said.filter((m) => Number(m[1]) !== (m[2] === 'suites' ? suitesT51 : gatesT51.length)).map((m) => m[0])];
+  };
+  const coverT51 = read(path.join(SKILL, 'docs/cover.svg'));
+  const wrongT51 = [...badCountsT51(mapT51, ['suites', 'gates']).map((x) => `map: ${x}`), ...badCountsT51(coverT51, ['suites']).map((x) => `cover: ${x}`)];
+  assert(`T51: the map and the cover count right: ${suitesT51} suites and ${gatesT51.length} gates`, wrongT51.length === 0, wrongT51.join(' · '));
+  assert('T51 MUTANT: one gate less in the map; one suite less, or no count at all, in the cover → all three FAIL',
+    badCountsT51(mapT51.replace(`${gatesT51.length} gates`, `${gatesT51.length - 1} gates`), ['suites', 'gates']).length === 1 &&
+    badCountsT51(String(coverT51).replace(`${suitesT51} suites`, `${suitesT51 - 1} suites`), ['suites']).length === 1 &&
+    badCountsT51(String(coverT51).replace(/\d+ suites/g, 'the suites'), ['suites']).length === 1);
   // The hook's plugs per event. WHERE THEY ARE READ FROM: the machine's settings.json
   // (CLAUDE_CONFIG_DIR, or the user's ~/.claude) when the skill is installed there; where it
   // is NOT (no plug calls orchestrator-control.js, or no file), from the repo's own reference
@@ -2176,6 +2258,22 @@ console.log('\nT52. THE README DOCUMENTS EVERY COMMAND, AGENT AND MAP THAT EXIST
     assert('T57: the skill carries `scripts/install.js`', fs.existsSync(`${SKILL}/scripts/install.js`), `${SKILL}/scripts/install.js`);
     assert('  MUTANT T57: the old README (with «No installer yet (issue #8)») turns the first assertion red',
       /no installer yet/i.test('> **No installer yet (issue #8).**'));
+  }
+  // WHAT THE SKILL USES AND DOES NOT BRING. The list lives in `install.js`, and it is read here through `--check`, which
+  // never writes (loading it with `require` would RUN it against the real configuration).
+  {
+    const { spawnSync } = await import('node:child_process');
+    const dirP = fs.mkdtempSync(path.join(os.tmpdir(), 'orq-programs-'));
+    const rP = spawnSync(process.execPath, [`${SKILL}/scripts/install.js`, '--check', '--config-dir', dirP], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    fs.rmSync(dirP, { recursive: true, force: true });
+    const programsP = [...(rP.stdout || '').matchAll(/^(?:OK|MISSING|WARNING) +program ([\w-]+)/gm)].map((m) => m[1]);
+    assert('`install.js --check` looks at node, git, gh and codex', ['node', 'git', 'gh', 'codex'].every((p) => programsP.includes(p)), `it looks at: ${programsP.join(', ') || 'none'}`);
+    const rowsP = (md) => ((/^### What you need\s*$([\s\S]*?)(?=^\*\*As a plugin|^#)/m.exec(md) || [])[1] || '').split('\n').filter((l) => /^\| `[\w-]+`/.test(l))
+      .map(cellsT52).filter((c) => c.length === 3 && c.every(Boolean)).map((c) => c[0].match(/`([\w-]+)`/)[1]);
+    const noRowP = (md) => programsP.filter((n) => !rowsP(md).includes(n));
+    assert('the README has «What you need» with a whole row (what for, and what happens without it) for each one',
+      programsP.length > 0 && noRowP(mdT52).length === 0, `no row: ${noRowP(mdT52).join(', ') || '(--check names none)'}`);
+    assert('  MUTANT: without the row of `gh`, the assertion above says so', noRowP(mdT52.replace(/^\| `gh`.*\n/m, '')).join() === 'gh');
   }
   // The 12 plugs of the hook are NOT written in the README (it points at
   // `install/hooks-orchestrator.example.json`): they are checked in section C, against the

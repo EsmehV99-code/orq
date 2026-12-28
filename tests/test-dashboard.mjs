@@ -37,11 +37,19 @@ const require = createRequire(import.meta.url);
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DASHBOARD = path.join(REPO, 'scripts', 'dashboard.js');
 const FIXTURES = path.join(REPO, 'tests', 'fixtures');
+if (!fs.existsSync(DASHBOARD)) { console.error(`I CANNOT TEST: ${DASHBOARD} does not exist`); process.exit(1); }
 
 let ok = 0, bad = 0;
 const affirm = (name, cond, detail) => {
   if (cond) { ok++; console.log(`  OK    ${name}`); }
   else { bad++; console.log(`  FAIL  ${name}${detail ? '  <- ' + detail : ''}`); }
+};
+
+/* Waiting for something to HAPPEN, not a fixed while: with the machine loaded, starting a `node` takes more than half a
+ * second and the suite gave two reds that were not the dashboard's. */
+const waitFor = async (cond, capMs = 20000) => {
+  const end = Date.now() + capMs;
+  while (!cond() && Date.now() < end) await new Promise((res) => setTimeout(res, 50));
 };
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 't8-dashboard-'));
@@ -265,7 +273,7 @@ affirm('without --watch the footer sends you to type /dashboard for another one'
   const out = inTmp('watched.html');
   const child = spawn(process.execPath, [DASHBOARD, '--ledger', LEDGER, '--out', out, '--watch'],
     { cwd: TMP, env: { ...process.env, ORCH_DASHBOARD_MS: '150', ORCH_DASHBOARD_NOW: String(NOON) } });
-  await new Promise((res) => setTimeout(res, 500));
+  await waitFor(() => (read(out) || '').includes('</html>'));
   child.kill();
   const p = read(out) || '';
   affirm('with --watch it DOES reload itself every 60 s', p.includes('<meta http-equiv="refresh" content="60">'));
@@ -407,6 +415,28 @@ console.log('\nM. WHEN THE LEDGER IS MISSING FIELDS');
     p.includes('no data: I don\'t know who the orchestrator is'));
 }
 
+console.log('\nM-bis. ALERTS FOR THE OWNER: WHAT THERE IS, AND IF THERE IS NONE, THAT THERE IS NONE');
+{
+  // `raiseAlert()` stores the mark `for_human` ONLY when it is true. The dashboard read "no alert carries it" as "this
+  // ledger does not know how to store it", and told the owner so as soon as a day went by with nothing for them.
+  const paintWith = (name, touch) => {
+    const p = prepareLedger('dashboard-ledger-full.json', inTmp(`${name}.json`), false);
+    const L = JSON.parse(fs.readFileSync(p, 'utf8')); touch(L); fs.writeFileSync(p, JSON.stringify(L));
+    run(['--ledger', p, '--out', inTmp(`${name}.html`)]);
+    const h = read(inTmp(`${name}.html`)) || '', i = h.indexOf('<h2>Alerts for the owner</h2>');
+    return h.slice(i, h.indexOf('</div>', i));
+  };
+  const some = paintWith('alerts-some', () => {});
+  affirm('with a `for_human` alert from today, the section shows it and does not come out empty',
+    /<li><b>/.test(some) && !/None in the last|No data/.test(some), some.slice(-300));
+  const none = paintWith('alerts-none', (L) => { L.alerts = L.alerts.filter((a) => a.for_human !== true); });
+  affirm('with alerts but none for them, it says "None in the last 24 hours" and how many there were',
+    none.includes('None in the last 24 hours') && /\(\d+ alerts total/.test(none), none.slice(-300));
+  affirm('  ...and it does NOT say that the ledger carries no alerts (it was false)', !none.includes('No data'));
+  const broken = paintWith('alerts-broken', (L) => { delete L.alerts; });
+  affirm('if the ledger carries no list of alerts, that is indeed "No data"', broken.includes('No data: this ledger carries no list of alerts.'), broken.slice(-300));
+}
+
 console.log('\nN. --WATCH AND --OPEN');
 {
   const out = inTmp('watching.html');
@@ -414,7 +444,7 @@ console.log('\nN. --WATCH AND --OPEN');
     { cwd: TMP, env: { ...process.env, ORCH_DASHBOARD_MS: '150', ORCH_DASHBOARD_NOW: String(NOON) } });
   let lines = '';
   child.stdout.on('data', (d) => { lines += d.toString(); });
-  await new Promise((res) => setTimeout(res, 1200));
+  await waitFor(() => howMany(lines, 'DASHBOARD: ') >= 3 || child.exitCode !== null);
   const alive = child.exitCode === null;
   child.kill();
   const passes = howMany(lines, 'DASHBOARD: ');
@@ -430,7 +460,7 @@ console.log('\nN. --WATCH AND --OPEN');
   fs.writeFileSync(stub, `require('fs').writeFileSync(${JSON.stringify(mark)}, process.argv[2] || '', 'utf8');`, 'utf8');
   const r = run(['--ledger', LEDGER, '--out', out, '--open'],
     { env: { ORCH_DASHBOARD_OPEN_CMD: `${process.execPath} ${stub}` } });
-  await new Promise((res) => setTimeout(res, 400));
+  await waitFor(() => fs.existsSync(mark), 5000);
   affirm('--open calls the browser', fs.existsSync(mark), r.output);
   affirm('  and passes it the page\'s ABSOLUTE path',
     (read(mark) || '') === path.resolve(out), read(mark));
@@ -443,7 +473,7 @@ console.log('\nN. --WATCH AND --OPEN');
   fs.writeFileSync(stub2, `require('fs').writeFileSync(${JSON.stringify(mark2)}, process.argv[2] || '', 'utf8');`, 'utf8');
   run(['--ledger', LEDGER, '--out', out, '--open'],
     { env: { ORCH_DASHBOARD_OPEN_CMD: `"${process.execPath}" "${stub2}"` } });
-  await new Promise((res) => setTimeout(res, 400));
+  await waitFor(() => fs.existsSync(mark2), 5000);
   affirm('  and it handles paths with spaces if they are quoted', fs.existsSync(mark2));
 }
 
