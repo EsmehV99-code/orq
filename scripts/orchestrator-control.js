@@ -114,6 +114,7 @@ const GATES = {
   rule_without_doc:  'OBSERVE', // two rules the owner decided in the chat only lived in the orchestrator's memory (09-22)
   own_reading:       'OBSERVE', // 230k tokens: the orchestrator read memories, issues and briefs itself instead of sending the reader (the owner, 09-22)
   shared_stash:      'OBSERVE', // `git stash` with several worktrees: refs/stash belongs to ALL of them and another lane can apply or delete it (issue #16 point 1, 09-28)
+  global_resource:   'OBSERVE', // a lane shuts down Docker/WSL for the WHOLE machine (`wsl --shutdown`, `docker compose down`…) and not only its own (09-28)
   v_without_tool:    'OBSERVE', // the orchestrator closed a turn claiming [V] without opening anything in it: that is [D], somebody else said it (issue #16 point 5, rule Rbbbc05, 10-08)
 };
 
@@ -3026,6 +3027,72 @@ function checkStash(L, p, cwd, cmd, session, input) {
         sid, noWindow: !sid });
   }
   return ops;
+}
+
+/* ------------------------------------------------ GATE global_resource
+ *
+ * A lane that "cleans up" with `wsl --shutdown`, `docker system prune` or `docker compose down` shuts down
+ * or deletes what belongs to the WHOLE machine: the databases and containers of the other lanes and of the
+ * orchestrator (measured in a real batch). It only OBSERVES, it never denies. The owner in person does not
+ * get it: closing a batch does shut Docker down.
+ *
+ * The command has to be IN COMMAND POSITION (start, after a separator, inside `$(…)`, or after the `-c` of a
+ * SHELL, with its options): a `grep "wsl --shutdown" docs.md`, a `grep -c "docker compose down"` or a commit
+ * message do not warn. In front fit the prefixes that do not change what is run (`if`, `time`, `sudo -u root`,
+ * `FOO="a b"`…). What is only written (`echo`, a heredoc to a file) is emptied first.
+ *
+ * The CAPS (16 prefixes, 8 options, the first 16 KB) are about cost, not about meaning: without them a hostile
+ * command took seconds in the regex (measured: `bash -x ` ×15000 + `docker` = 77 s). No option argument can
+ * start with `-`, so there is no exponential ambiguity. Its known limits are in the gate's row of
+ * `references/control-phase-1-and-2.md`. */
+const SHELL_PREFIXES_RG = String.raw`(?:(?:if|then|else|elif|do|while|until|time|command|builtin|exec|nohup|!|(?:env|sudo)(?:\s+-\S+(?:\s+(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|"'-][^\s;&|]*))?){0,8}|[A-Za-z_]\w*=(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|"'])*)\s+){0,16}`;
+const SHELL_WITH_C_RG = String.raw`(?:^|[\s;&|(])["']?(?:[^\s"';&|]*[\\/])?(?:(?:ba|z|k|da|a)?sh|cmd|powershell|pwsh)(?:\.exe)?["']?\s+(?:[-/][\w-]+(?:\s+(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|"'\/-][^\s;&|]*))?\s+){0,8}?(?:-\w*c|/[ck]|-command)\s+["']?`;
+const COMMAND_START_RG =
+  String.raw`(?:(?:^|[;&|\n]|` + SHELL_WITH_C_RG + String.raw`)\s*` + SHELL_PREFIXES_RG +
+  String.raw`(?:["'][^"'\n]*[\\/]|[^\s"';&|]*[\\/]|["'])?` +
+  String.raw`|(?:[({]|\$\()\s*` + SHELL_PREFIXES_RG + String.raw`(?:[^\s"';&|]*[\\/])?)`;
+const GLOBAL_RESOURCE_PATTERNS = [
+  { label: 'wsl --shutdown', re: new RegExp(COMMAND_START_RG + String.raw`wsl(?:\.exe)?["']?\s+(?:[^\n;&|]*?\s)?--shutdown\b`, 'i') },
+  { label: 'docker system prune', re: new RegExp(COMMAND_START_RG + String.raw`docker(?:\.exe)?["']?\s+system\s+prune\b`, 'i') },
+  { label: 'docker compose down', re: new RegExp(COMMAND_START_RG + String.raw`docker(?:\.exe)?["']?\s+compose\b(?:[^\n;&|]*?\s)?down\b`, 'i') },
+  { label: 'docker stop/rm of ALL the containers ($(docker ps …))',
+    re: new RegExp(COMMAND_START_RG + String.raw`docker(?:\.exe)?["']?\s+(?:container\s+)?(?:stop|rm)\b[^\n;&|]*?(?:\$\(|\(|` + '`' + String.raw`)\s*docker(?:\.exe)?\s+(?:container\s+)?(?:ps|ls)\b` +
+      // …but NOT if that enumeration is FILTERED (`--filter`, `-f`, `-aqf`): that is cleaning up your own.
+      String.raw`(?![^)\n` + '`' + String.raw`]*(?:--filter|\s-[A-Za-z]*f(?:\s|=|$)))`, 'i') },
+  { label: 'docker stop -a', re: new RegExp(COMMAND_START_RG + String.raw`docker(?:\.exe)?["']?\s+(?:container\s+)?stop\b[^\n;&|]*?\s(?:-a|--all)(?![\w-])`, 'i') },
+  // macOS has no `wsl`: Docker's virtual machine goes down when its app quits. The two ways of saying it in AppleScript.
+  { label: 'osascript quitting Docker', re: new RegExp(COMMAND_START_RG + String.raw`osascript["']?\s[^\n]*?(?:\bquit\s+app(?:lication)?\s+\\?"Docker|\bapp(?:lication)?\s+\\?"Docker(?:\s+Desktop)?\\?"\s+to\s+quit\b)`, 'i') },
+];
+const GLOBAL_RESOURCE_TEXT =
+  'This shuts down/deletes resources of the WHOLE machine, not only yours: a lane cleans up only ' +
+  'what "Your resources" lists in its brief. If it really is needed, STOPPED to the orchestrator.';
+
+/** Which GLOBAL shutdown does this command name? The label of the first one that matches, or null. */
+function globalShutdownOf(cmd) {
+  const text = String(cmd || '');
+  if (!/wsl|docker/i.test(text)) return null;   // cheap first
+  const clean = withoutTextThatIsOnlyWritten(text);
+  const p = GLOBAL_RESOURCE_PATTERNS.find((x) => x.re.test(clean));
+  return p ? p.label : null;
+}
+
+// With a hostile command WITH NO match the regex is still quadratic even with the caps (180 KB → 3.9 s, measured).
+const GLOBAL_RESOURCE_MAX_TEXT = 16384;
+
+function checkGlobalResource(L, p, cwd, cmd, session, input) {
+  const label = globalShutdownOf(String(cmd || '').slice(0, GLOBAL_RESOURCE_MAX_TEXT));
+  if (!label) return null;
+  if (isOwnerInPerson(L, input || {})) return null;   // the owner closes the batch: it is not warned
+  const text = String(cmd || '');
+  const sid = warningSid(input);
+  const hc = fingerprint(text);
+  // Dedup PER COMMAND (fingerprint of the text) and per session, with the same shape as `shared_stash`;
+  // with no safe session (a subagent) nothing is skipped.
+  return raiseAlert(L, p, 'global_resource', `\`${label}\`: ${GLOBAL_RESOURCE_TEXT}`,
+    { pattern: label, command: text.slice(0, 200), session: session || null,
+      agent: (input && typeof input.agent_id === 'string') ? input.agent_id : null },
+    `${hc}#${sid}`,
+    { slot: 'global_resource#' + hc, identity: warningIdentity('global_resource', hc), sid, noWindow: !sid });
 }
 
 /* ------------------------------------------- GATE spec_stale */
@@ -7770,6 +7837,9 @@ const DEFAULT_CONDITIONAL_ANGLES = [
   { name: 'false positives and false negatives',
     when: 'the diff adds or touches a check, a gate, a validator or a hook',
     question: 'what legitimate input does it over-block, and what bad input does it let through?' },
+  { name: 'property-based tests',
+    when: 'the diff touches money calculations (prices, costs, totals, account statements, history; even if the app does not move real money), state transitions or permissions',
+    question: 'is there at least one property-based test (a rule that always holds, tried with many generated inputs) derived from the business rule and not from the code, and was it seen failing when that rule was broken? If the library (fast-check, hypothesis) is not in the repo and installing it was not authorised, it is a note, not a finding.' },
 ];
 function conditionalAngles() {
   const c = rawConfig().conditional_angles;
@@ -8456,6 +8526,8 @@ function handlePreToolUse(L, p, input) {
     checkGit(L, p, cwd, ti.command, input.session_id, input);
     // T55: and `git stash` with several worktrees (refs/stash belongs to all). It only warns.
     checkStash(L, p, cwd, ti.command, input.session_id, input);
+    // And a shutdown of Docker/WSL for the WHOLE machine from a lane. It only warns.
+    checkGlobalResource(L, p, cwd, ti.command, input.session_id, input);
   }
   recordEvent(L, 'pre', { tool });
 }
@@ -8841,11 +8913,15 @@ function linesOutsideFence(text) {
   const outside = [];
   let fence = null;   // { ch, n } of the OPEN fence
   for (const l of String(text || '').split('\n')) {
-    const m = /^\s*(`{3,}|~{3,})/.exec(l);
+    const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(l);
     if (m) {
-      const ch = m[1][0], n = m[1].length;
+      const ch = m[1][0], n = m[1].length, tail = m[2];
       if (fence === null) { fence = { ch, n }; continue; }
-      if (ch === fence.ch && n >= fence.n) { fence = null; continue; }
+      // THE CLOSING ONE GOES ALONE ON ITS LINE: Markdown only admits text after the OPENING fence (the
+      // language, ```js); a "``` comment" line inside an open fence
+      // is CONTENT, it does not close it. Before, it closed, and what came after —an
+      // F1 · mark, a screen declaration— counted as normal text.
+      if (ch === fence.ch && n >= fence.n && !/\S/.test(tail)) { fence = null; continue; }
       // A fence of ANOTHER kind (or shorter) inside the open one is CONTENT.
     }
     if (fence === null) outside.push(l);
@@ -12031,6 +12107,124 @@ function existsFromSomeRoot(root, rel) {
   return null;
 }
 
+/* ---- THE OWNER'S FIXED RULES, DEMANDED IN "## Decisions already made"
+ *
+ * Three rules go in EVERY brief instead of living in the orchestrator's memory: F1 (reproduce
+ * before fixing), F2 (test data only through the screens) and F3 (what the owner sees before the
+ * merge). The template carries them; a brief written without starting from the template went
+ * through `validate --brief` and the lane worked without them.
+ *
+ * WHEN IT APPLIES: to EVERY brief that goes through `validate --brief`, without telling
+ * "fix" apart from "investigation" — that distinction cannot be read from the
+ * text reliably: the rule that does not apply is DECLARED, not omitted. The only way out is a line
+ * `F<n> — does not apply: <reason>` with the reason written, like the
+ * "no change" exemption of the specs. Without the section, without the mark and without the declaration:
+ * failure, with the fix.
+ *
+ * They are recognised BY THEIR MARK (`F1 ·`, `F2 ·`, `F3 ·`), not by the whole text,
+ * so that each brief can adapt the wording (the SHA of `origin/main`, the
+ * name of the screen). And only the lines OUTSIDE a code fence count:
+ * a quoted example is not a rule given. */
+const BRIEF_DECISIONS_SECTION = 'Decisions already made';
+const BRIEF_FIXED_RULES = ['F1', 'F2', 'F3'];
+
+/** The BODY of an item: what is left after removing, in this order, the
+ *  spaces, a bullet or number (followed by a space), more spaces, an opening
+ *  bold or backtick, and more spaces. The rule (or its declaration)
+ *  is ONE LINE whose body STARTS with `F<n>`: a mention in the middle of another
+ *  sentence ("…unless F1 does not apply", or the template's explanation, which
+ *  names `F1 ·` between quotes) is neither the rule nor its declaration.
+ *
+ *  IT IS TRIMMED IN STEPS, NOT WITH A SINGLE EXPRESSION: the earlier version was `^\s*(bullet)?\s*(bold)?\s*F1`, and
+ *  three `\s*` in a row separated by optional groups backtrack
+ *  superlinearly — measured: 1,000 spaces 196 ms, 3,000
+ *  spaces 5 s, 6,000 spaces does not finish in 60 s. A line of spaces in a
+ *  brief hung `validate --brief`. Each step here is an anchored expression
+ *  with ONE single quantifier: linear. */
+function itemBody(line) {
+  return String(line || '')
+    .replace(/^\s+/, '')
+    .replace(/^(?:[-*+]|\d{1,9}[.)])(?=\s)/, '')
+    .replace(/^\s+/, '')
+    .replace(/^(?:\*\*|__|`)/, '')
+    .replace(/^\s+/, '');
+}
+
+/** Reads a "Decisions already made" section and returns which fixed rules it carries with
+ *  their mark, which ones it declares "does not apply" with a reason, and which declarations are
+ *  broken (no reason, or not in the form). `{present: Set, notApplicable: {F<n>: reason}, broken: [{rule, line}]}`.
+ *  A rule PRESENT with its mark on some line wins over a broken
+ *  declaration on another: `fixedRulesFailures` filters the broken ones against the present ones. */
+function briefFixedRules(section) {
+  const out = { present: new Set(), notApplicable: {}, broken: [] };
+  if (section === null || section === undefined) return out;
+  // ONE broken one is noted per rule (the first line): with 50,000 broken lines the
+  // message does not grow without a cap, and whoever reads it fixes one line and validates again.
+  const noteBroken = (f, l) => { if (!out.broken.some((y) => y.rule === f)) out.broken.push({ rule: f, line: l.trim() }); };
+  for (const l of linesOutsideFence(section)) {
+    const body = itemBody(l);
+    for (const f of BRIEF_FIXED_RULES) {
+      if (!new RegExp('^' + f + '(?!\\d)').test(body)) continue;
+      // The declaration: `F<n> — does not apply: <reason>`. ONE dash of
+      // any length (—, –, -) and bold around it are tolerated, but the reason has
+      // to be left with text. Several dashes in a row ("---") is not the form.
+      const m = new RegExp('^' + f + '\\s*[—–-]\\s*does\\s+not\\s+apply\\s*:(.*)$', 'i').exec(body);
+      if (m) {
+        const reason = m[1].replace(/^[\s*_`]+|[\s*_`]+$/g, '').trim();
+        if (reason) { if (!out.notApplicable[f]) out.notApplicable[f] = reason; }
+        else noteBroken(f, l);
+        continue;
+      }
+      // THE MARK FOLLOWED BY "does not apply" IS NOT THE RULE: `F2 · does not apply: investigation` neither carries F2 nor uses the
+      // only valid exemption; it is checked BEFORE taking the mark as present. And with
+      // any emphasis in front ("*does not apply*", "_does not apply_", "**does not apply**"),
+      // not only bold (`- F2 · *does not apply: …*` slipped through).
+      if (new RegExp('^' + f + '\\s*·\\s*[*_`]{0,2}\\s*does\\s+not\\s+apply\\b', 'i').test(body)) { noteBroken(f, l); continue; }
+      if (new RegExp('^' + f + '\\s*·').test(body)) { out.present.add(f); continue; }
+      // It starts with the rule and says "does not apply", but not in the exact form
+      // (the dash or the colon is missing): it is said, instead of counting it as plainly missing.
+      if (/does\s+not\s+apply/i.test(body)) noteBroken(f, l);
+    }
+  }
+  return out;
+}
+
+/** The failures of the fixed rules of a brief (empty list if it is fine). */
+function fixedRulesFailures(text) {
+  const failures = [];
+  // THE SECTION IS LOOKED FOR WITH THE FENCES ALREADY REMOVED: `briefSection` knows nothing about fences, so a
+  // `## Decisions already made` quoted INSIDE a code block —with its
+  // three example marks— accredited the rules, and the other way round, a `## example`
+  // inside code cut the real section before its rules. Removing
+  // the fenced lines first, the section is the real one and what is left
+  // inside it is all already outside a fence.
+  const decisions = briefSection(linesOutsideFence(text).join('\n'), BRIEF_DECISIONS_SECTION);
+  const list = BRIEF_FIXED_RULES.join(' · ');
+  const howToFix = 'Fix: copy the "Owner\'s fixed rules" block of references/brief-template.md ' +
+    `(the three lines that start with "**F1 ·", "**F2 ·" and "**F3 ·") inside "## ${BRIEF_DECISIONS_SECTION}"; ` +
+    'if one really does not apply to this lane, instead of deleting it write a line "F<n> — does not apply: <reason>" with the reason';
+  if (decisions === null) {
+    failures.push(`field "## ${BRIEF_DECISIONS_SECTION}": MISSING, and it is where the owner's fixed rules go (${list}). ` +
+      `Fix: copy that heading from references/brief-template.md, exactly, with "## " in front, and below it the "Owner's fixed rules" block ` +
+      '(F1 · F2 · F3); the one that does not apply is declared in a line "F<n> — does not apply: <reason>"');
+    return failures;
+  }
+  const r = briefFixedRules(decisions);
+  // A broken declaration only counts if the rule is neither given nor properly declared
+  // on another line (there is already one per rule from `briefFixedRules`).
+  const broken = r.broken.filter((x) => !r.present.has(x.rule) && !r.notApplicable[x.rule]);
+  for (const b of broken) {
+    failures.push(`field "## ${BRIEF_DECISIONS_SECTION}": the fixed rule ${b.rule} is declared "does not apply" WITHOUT a reason or badly written ` +
+      `("${b.line.slice(0, 70)}"). Exact fix: "${b.rule} — does not apply: <reason>", with the reason written after the colon`);
+  }
+  const missing = BRIEF_FIXED_RULES.filter((f) => !r.present.has(f) && !r.notApplicable[f] && !broken.some((x) => x.rule === f));
+  if (missing.length) {
+    failures.push(`field "## ${BRIEF_DECISIONS_SECTION}": the owner's fixed rule${missing.length > 1 ? 's' : ''} ${missing.join(', ')} ` +
+      `${missing.length > 1 ? 'are' : 'is'} missing (neither with ${missing.length > 1 ? 'their' : 'its'} mark "${missing[0]} ·" nor declared "does not apply"). ${howToFix}`);
+  }
+  return failures;
+}
+
 /** Grades a BRIEF against the contract. `{failures, warnings}`.
  *  `options.reused` = that terminal was already dispatched another brief before. */
 function validateBrief(brief, cwd, options) {
@@ -12116,6 +12310,11 @@ function validateBrief(brief, cwd, options) {
         (!hasStopped && canon ? `. The block to paste, as is:\n    ${canon.line}` : ''));
     }
   }
+
+  // 1-ter. THE OWNER'S FIXED RULES: F1 · F2 · F3 in
+  // "## Decisions already made", or declared "does not apply" with a reason. It applies to
+  // EVERY brief (see `fixedRulesFailures`).
+  failures.push(...fixedRulesFailures(text));
 
   // 2. "Lane size", with NORMAL or BIG. Without it, the lane lead does not know
   // whether it has to load `mini-orchestrator.md` or to split.
@@ -13659,6 +13858,21 @@ function cliMode(argv) {
 
     const failures = [];
     const warnings = []; // they are always printed, they do not reject: what could NOT be checked is said
+    // The check of CHANGED FILES (`git status` below, the specs
+    // map) looks at the tree of the `cwd`. If the receipt lives in ANOTHER git root (validating the receipt of a
+    // worktree from the live folder), the check looks at the wrong tree: it WARNS, it does not block.
+    // The two roots come from disk (`workRoot`, the same climb as `git rev-parse
+    // --show-toplevel`, without launching processes); if either is not known, no opinion is given.
+    {
+      const receiptRoot = workRoot(path.dirname(path.resolve(cwd, receiptPath)));
+      const cwdRoot = workRoot(cwd);
+      if (receiptRoot && cwdRoot && !sameFolder(receiptRoot, cwdRoot)) {
+        // The LITERAL `cwd` is printed and, in brackets, its git root: from a subfolder, the two things are different.
+        const cwdLiteral = path.resolve(cwd);
+        warnings.push(`you are validating from ${cwdLiteral} (git root ${cwdRoot}) and the receipt lives in ${receiptRoot}; ` +
+          `the CHANGED FILES check is done on ${cwdLiteral} (run \`validate\` from the lane's worktree)`);
+      }
+    }
     // 1. every fixed heading present. A missing heading is failure #1 and the
     // content checks do NOT run over guessed prose.
     const missing = RECEIPT_SECTIONS.filter((s) => sectionOf(receipt, s) === null);
@@ -15853,6 +16067,9 @@ if (require.main !== module) {
     syncSkillPieces, hasSkillMark, SKILL_PARTS, skillFolder,
     heightsConfig, fragileNumber, airbagWarning, AIRBAG_WHY, AGENT_MARK,
     parsePsOrphans, psEtimeMs, CASE_INSENSITIVE_FS, orphanHookProcesses, warnOrphans, PS_MAC_BIN, PS_MAC_ARGS,
+    // The adversarial suite measures IN PROCESS that the reader of the fixed rules
+    // is linear (a line of thousands of spaces hung the earlier version).
+    itemBody, briefFixedRules, linesOutsideFence,
   };
 } else {
 let code = 0;

@@ -130,6 +130,9 @@ It is a global hook: if you break the script, it breaks in ALL of the owner's te
 - The skill owns the two heights (`orchestrator.config.json`); the hook syncs the airbag in settings.json on skill load, that key only, atomically, never if the file is unreadable.
 - A `null` in `context_tokens` is not a zero: with no measurement there is no warning.
 - `fable` is not launched as a subagent.
+- **F1 · Reproduce before fixing.** Before touching code, a test that FAILS today on `master`; if it does not fail, STOPPED. *(Added to the fixture later: `validate --brief` now demands the three fixed rules.)*
+- **F2 · Test data ONLY through the screens.** Never via API or SQL.
+- **F3 · What the owner sees before the merge.** If the change is visible, before/after; if it is functionality, left open on their screen; if there is nothing visible, one line in the receipt.
 
 ## ESCALATE IF — stop and say so
 

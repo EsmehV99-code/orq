@@ -236,6 +236,11 @@ function buildToyGh(base) {
       'if "%GH_TOY_STATE%"=="404" goto nf',
       'if "%GH_TOY_STATE%"=="404x" goto nx',
       'if "%GH_TOY_STATE%"=="404m" goto nm',
+      'if "%GH_TOY_STATE%"=="403pro" goto pro',
+      'if "%GH_TOY_STATE%"=="403" goto forbidden',
+      'if "%GH_TOY_STATE%"=="403almost" goto almost',
+      'if "%GH_TOY_STATE%"=="403glued" goto glued',
+      'if "%GH_TOY_STATE%"=="403earlier" goto earlier',
       'echo gh: boom (HTTP 500) 1>&2',
       'exit /b 1',
       ':ok',
@@ -250,6 +255,23 @@ function buildToyGh(base) {
       ':nm',
       'echo gh: Branch not protected (HTTP 404) 1>&2',
       'echo gh: authentication error (HTTP 401) 1>&2',
+      'exit /b 1',
+      ':pro',
+      'echo {"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","status":"403"}',
+      'echo gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403) 1>&2',
+      'exit /b 1',
+      ':forbidden',
+      'echo gh: Resource not accessible by integration (HTTP 403) 1>&2',
+      'exit /b 1',
+      ':almost',
+      'echo gh: Upgrade to GitHub Pro to use this endpoint (HTTP 403) 1>&2',
+      'exit /b 1',
+      ':glued',
+      'echo gh: Upgrade to GitHub Pro or make this repository public; authentication failed (HTTP 403) 1>&2',
+      'exit /b 1',
+      ':earlier',
+      'echo gh: authentication failed (HTTP 403) 1>&2',
+      'echo gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403) 1>&2',
       'exit /b 1', ''].join('\r\n'));
   } else {
     const f = path.join(dir, 'gh');
@@ -257,6 +279,11 @@ function buildToyGh(base) {
       'if [ "$GH_TOY_STATE" = 404 ]; then echo "gh: Branch not protected (HTTP 404)" >&2; exit 1; fi\n' +
       'if [ "$GH_TOY_STATE" = 404x ]; then echo "gh: Get https://proxy.local:404/repos: connection refused" >&2; exit 1; fi\n' +
       'if [ "$GH_TOY_STATE" = 404m ]; then echo "gh: Branch not protected (HTTP 404)" >&2; echo "gh: authentication error (HTTP 401)" >&2; exit 1; fi\n' +
+      'if [ "$GH_TOY_STATE" = 403pro ]; then echo \'{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","status":"403"}\'; echo "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)" >&2; exit 1; fi\n' +
+      'if [ "$GH_TOY_STATE" = 403 ]; then echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; fi\n' +
+      'if [ "$GH_TOY_STATE" = 403almost ]; then echo "gh: Upgrade to GitHub Pro to use this endpoint (HTTP 403)" >&2; exit 1; fi\n' +
+      'if [ "$GH_TOY_STATE" = 403glued ]; then echo "gh: Upgrade to GitHub Pro or make this repository public; authentication failed (HTTP 403)" >&2; exit 1; fi\n' +
+      'if [ "$GH_TOY_STATE" = 403earlier ]; then echo "gh: authentication failed (HTTP 403)" >&2; echo "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)" >&2; exit 1; fi\n' +
       'echo "gh: boom (HTTP 500)" >&2; exit 1\n');
     fs.chmodSync(f, 0o755);
   }
@@ -311,6 +338,27 @@ async function batteryT55(script, label) {
   const c1 = run(script, ['--where', '--target', repoOk], withGh('200'));
   add('T55c', '(T55c) --where with gh→200 (protected branch) exits 3 and says "main protected"',
     c1.code === 3 && /local only/.test(c1.out) && /main protected/.test(c1.out), `exit ${c1.code}: ${c1.out.slice(0, 200)}`);
+
+  // T59: private repo WITHOUT GitHub Pro → gh answers 403 "Upgrade to GitHub Pro…": branch
+  // protection does not exist on that plan = NOT protected → 0 "at the repo" with the reason. CONTROL: another 403 (without that text) stays at 3.
+  const p1 = run(script, ['--where', '--target', repoOk], withGh('403pro'));
+  add('T59a', '(T59a) --where with gh→403 "Upgrade to GitHub Pro" (private repo without Pro: there is no branch protection) exits 0 "at the repo" and says the plan does not have it',
+    p1.code === 0 && /^WHERE at the repo/m.test(p1.out) && /no branch protection: the repo's plan does not have it/.test(p1.out), `exit ${p1.code}: ${p1.out.slice(0, 250)}`);
+  const p2 = run(script, ['--where', '--target', repoOk], withGh('403'));
+  add('T59b', '(T59b) CONTROL: --where with gh→403 WITHOUT the GitHub Pro text exits 3 ("treated as protected"): only that 403 counts as not protected',
+    p2.code === 3 && /local only/.test(p2.out) && /treated as protected/.test(p2.out), `exit ${p2.code}: ${p2.out.slice(0, 250)}`);
+  // And a 403 that starts the same ("Upgrade to GitHub Pro …") but is NOT the plan's whole phrase → stays at 3 (Codex T59-r1).
+  const p3 = run(script, ['--where', '--target', repoOk], withGh('403almost'));
+  add('T59c', '(T59c) CONTROL: a 403 "Upgrade to GitHub Pro to use this endpoint" (without "or make this repository public") exits 3: the whole phrase is needed',
+    p3.code === 3 && /treated as protected/.test(p3.out), `exit ${p3.code}: ${p3.out.slice(0, 250)}`);
+  // …nor the plan's phrase with ANOTHER error glued after it (Codex T59-r2).
+  const p4 = run(script, ['--where', '--target', repoOk], withGh('403glued'));
+  add('T59d', '(T59d) CONTROL: the plan\'s phrase with another error glued on ("…public; authentication failed (HTTP 403)") exits 3: the line has to be that whole answer',
+    p4.code === 3 && /treated as protected/.test(p4.out), `exit ${p4.code}: ${p4.out.slice(0, 250)}`);
+  // …nor with ANOTHER error on an EARLIER line of stderr: the whole stderr has to be that line (Codex T59-r4).
+  const p5 = run(script, ['--where', '--target', repoOk], withGh('403earlier'));
+  add('T59e', '(T59e) CONTROL: an error on an EARLIER line ("authentication failed (HTTP 403)") and then the plan\'s phrase exits 3: the whole stderr has to be that answer',
+    p5.code === 3 && /treated as protected/.test(p5.out), `exit ${p5.code}: ${p5.out.slice(0, 250)}`);
 
   // Beyond the minimum: each reason for "local only" and that --where neither writes nor asks.
   const repoNoDoc = buildWhereRepo(base, 'no-decisions', { docs: ['PENDIENTE'], remote: true });

@@ -114,6 +114,12 @@ a "no".
   And run the suite **once in your freshly born worktree, before your first change**: what only
   passes in a new tree (line endings, installed copies) is not in `master`'s baseline. *(Owner,
   2026-09-21: three lanes chased environment reds for half an hour.)*
+- **Playwright browser: visible while it works, CLOSED when you finish.** The window is visible on
+  purpose (the owner watches it and corrects), but as soon as you are done with it —you or a subagent of
+  yours— you call `mcp__playwright__browser_close` BEFORE your report. When delegating something with a
+  browser, this order goes written in the subagent's brief, and when you get its report you check that it
+  closed it; if not, you close it yourself. *(Measured failure: a window left open after
+  a job, and an approval nobody recognised showed up.)*
 - **When you finish, clean up your own mess:** delete the temp files you created (test scripts,
   stubs, outputs, one-shot fixtures; a MEASUREMENT's is not temporary and stays). FILES CHANGED
   lists ONLY what stays. The orchestrator doesn't clean up after you: a receipt with trash in it

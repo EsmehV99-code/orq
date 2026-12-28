@@ -84,6 +84,11 @@
       "name": "false positives and false negatives",
       "when": "the diff adds or touches a check, a gate, a validator or a hook",
       "question": "which legitimate input does it block too much, and which bad input does it let through?"
+    },
+    {
+      "name": "property-based tests",
+      "when": "the diff touches money calculations (prices, costs, totals, account statements, history; even if the app does not move real money), state transitions or permissions",
+      "question": "is there at least one property-based test (a rule that always holds, tried with many generated inputs) derived from the business rule and not from the code, and was it seen failing when that rule was broken? If the library (fast-check, hypothesis) is not in the repo and installing it was not authorised, it is a note, not a finding."
     }
   ]
 }

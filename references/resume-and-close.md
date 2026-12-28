@@ -58,6 +58,15 @@ yourself → commit in its worktree (with the lane's Codex review recorded in th
 One `git` command per message, or `git -C <path>`: two different `cd` in one message make the second
 one run where it should not (09-25: a commit did not happen).
 
+**The first step, `validate`, is run with the path of the worktree's receipt and, if the lane has a
+worktree, FROM that worktree:** the CHANGED FILES check looks at the git tree it runs in. If it is run
+from another root, `validate --lane` warns about it with a `WARNING:` line (without
+blocking).
+
+**Before the merge, do not ask the owner for a permit you already have:** run `node
+scripts/orchestrator-control.js status` and read its permit lines; if the permit is in force, it is
+not asked for *(measured failure: the owner was asked twice)*.
+
 **When the merge brings conflicts, what you resolve is text nobody has reviewed.** The lane's r1/r2/r3
 review covers ITS diff, not your resolution; recording it in the gate for the merge commit is skipping
 the review, not meeting it. So, on every merge with conflicts resolved by hand:

@@ -49,10 +49,12 @@
  *   --where       writes NOTHING. It looks at the target repo and answers with the exit code to
  *                 "can I put the evidence in the repo?": 0 = "at the repo" (the default branch is NOT
  *                 protected —`gh api repos/{owner}/{repo}/branches/<branch>/protection`:
- *                 404 = not protected, 200 = protected— AND docs/DECISIONES.md and
- *                 docs/PENDIENTE.md exist); 3 = "local only", with the reason in one line. With no `gh`,
- *                 no remote or with any error that is not a clean 404, it CANNOT be known and it is
- *                 treated as protected (the safe side).
+ *                 404 = not protected, 200 = protected, and the 403 "Upgrade to GitHub Pro or make
+ *                 this repository public" = not protected, because in a private repo without Pro
+ *                 branch protection DOES NOT EXIST— AND
+ *                 docs/DECISIONES.md and docs/PENDIENTE.md exist); 3 = "local only", with the reason in one
+ *                 line. With no `gh`, no remote or with any other error (any other 403
+ *                 included), it CANNOT be known and it is treated as protected (the safe side).
  *   --local-only  copies the same as always, with the same SUMMARY and the same codes 0/1/2,
  *                 but to `<target>/.orchestrator/evidence-batch/<lane>/` (a folder that is not
  *                 versioned and does not demand a commit) and NEVER to `docs/evidence/`. The new
@@ -208,6 +210,18 @@ function decideWhere(target) {
   // followed by another error (Codex T55-r2).
   if (/\(HTTP 404\)$/.test(r.err)) {
     return { repo: true, reason: `the default branch (${branch}) is not protected and docs/DECISIONES.md and docs/PENDIENTE.md exist` };
+  }
+  // A PRIVATE repo without GitHub Pro answers 403 with "Upgrade to GitHub Pro
+  // or make this repository public…": branch protection DOES NOT EXIST on that plan, that is, the branch is NOT
+  // protected (measured: `gh: Upgrade to GitHub Pro or make this repository public to
+  // enable this feature. (HTTP 403)`, the last line of stderr). Same rigour as the 404: that phrase on the
+  // LAST line, and the WHOLE line has to be that answer (with or without the `gh: ` prefix), nothing before or
+  // after except "(HTTP 403)": neither half the phrase nor another error glued on.
+  // And the WHOLE stderr is that line (anchor `^`, no `m`): another error on an earlier line → "I cannot know"
+  // (the real gh writes a single line to stderr, measured).
+  // Any other 403 (no permissions, token) is still "I cannot know".
+  if (/^(?:gh: )?Upgrade to GitHub Pro or make this repository public to enable this feature\.? \(HTTP 403\)$/.test(r.err)) {
+    return { repo: true, reason: `no branch protection: the repo's plan does not have it (gh: "Upgrade to GitHub Pro", HTTP 403), so ${branch} is not protected, and docs/DECISIONES.md and docs/PENDIENTE.md exist` };
   }
   return { repo: false, reason: `no gh/remote: gh could not check the protection of ${branch} (${firstLine(r.err || r.out).slice(0, 120)}); it is treated as protected` };
 }

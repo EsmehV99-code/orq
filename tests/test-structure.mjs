@@ -659,7 +659,8 @@ const gates = [...gatesBlock.matchAll(/^\s{2}([a-z_]+):\s*'(OBSERVE|GATE)'/gm)].
 // T55 (8-oct): 21 with `shared_stash` (git stash with several worktrees; issue #16 point 1).
 // T56 (8-oct): 22 with `v_without_tool` (the owner closes a turn with [V] without having
 // opened anything; issue #16 point 5).
-assert(`the code declares the 22 gates (there are ${gates.length})`, gates.length === 22);
+// T59 (9-oct): 23 with `global_resource` (a lane shuts down Docker/WSL for the whole machine).
+assert(`the code declares the 23 gates (there are ${gates.length})`, gates.length === 23);
 
 // WHAT THE ORCHESTRATOR WRITES, NOT THE LANE. The lane that added `lane_handoff` (T3,
 // 09-15) CANNOT edit `references/control-phase-1-and-2.md`: it is outside its exclusive

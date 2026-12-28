@@ -15,6 +15,7 @@
 import { fileURLToPath } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -445,6 +446,75 @@ const goodCli = spawnSync('node', [HOOK, 'selftest'], {
   encoding: 'utf8', windowsHide: true, timeout: 30000, cwd: repo,
 });
 inv('...and it exits 0 when everything passes', goodCli.status === 0);
+
+console.log('\nG. T65: THE CHECK OF THE FIXED RULES (F1 · F2 · F3) DOES NOT GET IN THE WAY');
+// Since 4-Nov `validate --brief` demands the owner's three fixed rules in
+// "## Decisions already made". What is tested here is not that it DETECTS (that is in the
+// other suite, block T65): it is tested that with hostile inputs it ANSWERS —exit 0
+// or 1, never crashed or hung— and within the ceiling.
+{
+  const briefWith = (decisions) => [
+    '# T20 — adversarial', '', '## YOUR ROLE', 'lane lead', '',
+    '## Decisions already made', decisions, '',
+    '## Lane size: **NORMAL**', '', '## Where you work', `- Folder: ${repo}`, '',
+    '## Your files (EXCLUSIVE)', '- a.js', '', '## How it is verified HERE', '- `node --check a.js`', '',
+    '## Affected specs', '- none', '',
+    '## ESCALATE IF', '- you stop with `STOPPED · reason: … · need: … · from whom: orchestrator` via SendMessage to the orchestrator', '',
+    '## NEVER YOURS', '- merging', '', '## You are done when', '- the thing works', '', '## Your receipt', '- RECEIPT.md', '',
+  ].join('\n');
+  const validateAdv = (name, decisions, expected) => {
+    const p = path.join(root, `BRIEF-T20-${name}.md`);
+    fs.writeFileSync(p, briefWith(decisions));
+    const t0 = Date.now();
+    const r = spawnSync('node', [HOOK, 'validate', '--brief', p, '--lane', 'T20'], {
+      cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 60000,
+      env: { ...process.env, ORCH_TEMPLATE: path.join(path.dirname(path.dirname(HOOK)), 'references', 'brief-template.md') },
+    });
+    const ms = Date.now() - t0;
+    const answered = (r.status === 0 || r.status === 1) && !/crashed|TypeError|RangeError|at validateBrief/.test(r.stderr || '');
+    const good = answered && ms < CEILING_MS && (expected === undefined || r.status === expected);
+    if (!good) bad++;
+    console.log(`  ${good ? 'OK   ' : 'FAIL '} ${name.padEnd(52)} exit=${r.status} ${ms}ms${expected !== undefined ? ` (expected ${expected})` : ''}`);
+    return r;
+  };
+  // 2 MB of "F1 F2 F3 does not apply" without the exact form: it answers (rejects) without hanging in the regexes.
+  validateAdv('2 MB of «F1 F2 F3 does not apply» with no form', 'F1 F2 F3 does not apply '.repeat(88000), 1);
+  // 50,000 empty declarations: the message does not grow without a cap nor crash. And it is MEASURED: the output
+  // fits in 4 KB (one broken per rule), not 50,000 failures (Codex, round 1 of T65, LOW).
+  const r50k = validateAdv('50,000 empty «F2 — does not apply:» declarations', '- F2 — does not apply:\n'.repeat(50000), 1);
+  inv('...and its output does not grow with the lines: under 4 KB and ONE single failure for F2',
+    (r50k.stdout || '').length < 4096 && ((r50k.stdout || '').match(/the fixed rule F2 is declared/g) || []).length === 1);
+  // The three marks, but 30,000 lines of noise around them: it accepts, and in time.
+  validateAdv('the three marks among 30,000 lines of noise',
+    '- **F1 · a.**\n' + '- noise\n'.repeat(30000) + '- **F2 · b.**\n- **F3 · c.**', 0);
+  // A fence opened and never closed after the marks: what is inside does not count, and it does not hang.
+  validateAdv('fence opened and not closed after the marks', '```\n- F1 · a\n- F2 · b\n- F3 · c\n' + '- x\n'.repeat(1000), 1);
+  // Odd characters: NUL, BOM and bidi inside the section.
+  validateAdv('NUL, BOM and bidi in the section', '﻿- F1 · a\u0000\n- F2 · b‮\n- F3 · c', 0);
+  // The section completely empty.
+  validateAdv('empty «Decisions already made» section', '', 1);
+  // LONG LINES OF SPACES (Codex gpt-5.6-sol, round 3 of T65, HIGH; measured by the orchestrator:
+  // with the earlier expression 1,000 spaces = 196 ms, 3,000 = 5 s, 6,000 did not finish in 60 s).
+  // End to end: 100,000 spaces + "x" between the three marks → accepts, within the ceiling.
+  validateAdv('100,000 spaces + «x» between the marks',
+    '- F1 · a\n' + ' '.repeat(100000) + 'x\n- ' + ' '.repeat(100000) + 'F2 · b\n- F3 · c', 0);
+  // And IN PROCESS, without the cost of starting node: the reader of the fixed rules in <100 ms with
+  // 6,000 and with 200,000 spaces, in the three positions where the old expression got stuck.
+  const { itemBody, briefFixedRules, linesOutsideFence } = createRequire(import.meta.url)(HOOK);
+  for (const n of [6000, 200000]) {
+    const lines = [' '.repeat(n) + 'x', '- ' + ' '.repeat(n) + 'F1', '- **' + ' '.repeat(n) + 'F2 · b', ' '.repeat(n) + '- F3 — does not apply:'];
+    const t0 = Date.now();
+    const r = briefFixedRules(lines.join('\n'));
+    const c = itemBody(lines[0]);
+    const ms = Date.now() - t0;
+    inv(`in process: ${n} spaces in four line shapes → ${ms} ms (<100) and reads right (F2 present, F3 broken)`,
+      ms < 100 && r.present.has('F2') && r.broken.some((x) => x.rule === 'F3') && c === 'x');
+  }
+  // The closing fence with text after it does NOT close (Codex, round 3 of T65, HIGH): `linesOutsideFence` in process.
+  inv('in process: "``` comment" does not close the fence; "```   " does',
+    linesOutsideFence('```\na\n``` comment\nb\n```\nc').join('|') === 'c' &&
+    linesOutsideFence('```\na\n```   \nb').join('|') === 'b');
+}
 
 try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* the OS may hold the .git */ }
 console.log(`\nADVERSARIAL: ${bad === 0 ? 'no case broke the contract' : bad + ' CASE(S) BREAK THE CONTRACT'}`);

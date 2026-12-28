@@ -3773,6 +3773,13 @@ console.log('\n26. VALIDATE THE BRIEF BEFORE DISPATCHING IT');
 const GOOD_BRIEF = [
   '# T9 — test lane', '',
   '## YOUR ROLE — read this before anything else', 'You are the lane lead of lane T9.', '',
+  // The owner's FIXED RULES: `validate --brief` demands
+  // F1 · F2 · F3 in "Decisions already made", or its declaration
+  // "F<n> — does not apply: <reason>". The tests of the check are in the T65 block.
+  '## Decisions already made — not re-litigated, not invented',
+  '- **F1 · Reproduce before fixing.** A test that FAILS today on `origin/main`; if it does not fail, STOPPED.',
+  '- **F2 · Test data ONLY through the screens.** Never via API or SQL.',
+  '- **F3 · What the owner sees before the merge.** If it is visible, before/after; if it is functionality, left open on their screen.', '',
   '## Lane size: **NORMAL**', '',
   '## Where you work', '- Git repo: the test one', `- Folder: ${repo}`, '',
   '## Your files (EXCLUSIVE)', '- `src/x.js`', '',
@@ -3833,7 +3840,8 @@ assert('(c) a mandatory section is missing: rejected, with the fix',
 // path under `AppData/Local/Temp` with the UUID of ONE particular session: as soon
 // as the temporary files are cleaned — or it is run on another machine — the test
 // failed for something that is not the code. `good-brief-T3.md` is the literal copy
-// of the `BRIEF-T3-two-heights.md` of 09-15. (Codex gpt-6-astra, round 3.)
+// of the `BRIEF-T3-two-heights.md` of 09-15 (Codex gpt-6-astra, round 3), plus the
+// three fixed rules F1 · F2 · F3.
 {
   const T3 = path.join(path.dirname(path.dirname(HOOK)), 'tests', 'fixtures', 'good-brief-T3.md');
   assert('(d) preparation: the real reference brief is versioned as a fixture',
@@ -6986,6 +6994,8 @@ const buildSkill50 = (name, text) => {
   fs.writeFileSync(briefPath50, [
     '# BRIEF — T10 (marker inside the item)',
     '', '## YOUR ROLE', 'lane lead',
+    // The owner's fixed rules: mandatory.
+    '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', '- F3 · what the owner sees',
     '', '## Lane size: **NORMAL**',
     '', '## Where you work', `- Folder: ${dir1}`,
     '', '## Your files (EXCLUSIVE)', '- a.js',
@@ -7539,6 +7549,7 @@ clearState(repo); setOwner(OWNER);
   fs.writeFileSync(briefPath52, [
     '# BRIEF — T51 (an item that is left with no text)',
     '', '## YOUR ROLE', 'lane lead',
+    '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', '- F3 · what the owner sees',   // the owner's fixed rules
     '', '## Lane size: **NORMAL**',
     '', '## Where you work', `- Folder: ${dir52}`,
     '', '## Your files (EXCLUSIVE)', '- a.js',
@@ -8593,6 +8604,7 @@ console.log('\n56. BOLD IS NOT A BULLET — a bold paragraph is not a requiremen
   fs.writeFileSync(briefBold, [
     '# BRIEF — T56 (bold inside "You are done when")',
     '', '## YOUR ROLE', 'lane lead',
+    '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', '- F3 · what the owner sees',   // the owner's fixed rules
     '', '## Lane size: **NORMAL**',
     '', '## Where you work', `- Folder: ${dirBold}`,
     '', '## Your files (EXCLUSIVE)', '- a.js',
@@ -8649,6 +8661,7 @@ console.log('\n56. BOLD IS NOT A BULLET — a bold paragraph is not a requiremen
   fs.writeFileSync(briefOnly, [
     '# BRIEF — T56b (ONLY the bold paragraph in "You are done when")',
     '', '## YOUR ROLE', 'lane lead',
+    '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', '- F3 · what the owner sees',   // the owner's fixed rules
     '', '## Lane size: **NORMAL**',
     '', '## Where you work', `- Folder: ${dirBold}`,
     '', '## Your files (EXCLUSIVE)', '- a.js',
@@ -8686,6 +8699,7 @@ console.log('\n56-bis. VALIDATE BRIEF — the instruction to stop has to be AFFI
     fs.writeFileSync(p, [
       `# BRIEF — ${name}`,
       '', '## YOUR ROLE', 'lane lead',
+      '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', '- F3 · what the owner sees',   // the owner's fixed rules
       '', '## Lane size: **NORMAL**',
       '', '## Where you work', `- Folder: ${dirEsc}`,
       '', '## Your files (EXCLUSIVE)', '- a.js',
@@ -8788,8 +8802,9 @@ console.log('\n56-bis. VALIDATE BRIEF — the instruction to stop has to be AFFI
 
   // And the second mutant: without the code fence, the EXAMPLE counts again.
   const mFence = path.join(root, 'm-no-fence.js');
+  // Anchor re-pointed on 4-Nov (T65): the expression now also captures the TAIL of the fence.
   fs.writeFileSync(mFence, source.replace(
-    "    const m = /^\\s*(`{3,}|~{3,})/.exec(l);",
+    "    const m = /^\\s*(`{3,}|~{3,})(.*)$/.exec(l);",
     '    const m = null;   // MUTANT T6: fences do not exist'));
   assert('  MUTANT 2 preparation: the patch matched in the code',
     fs.readFileSync(mFence, 'utf8').includes('MUTANT T6: fences do not exist'));
@@ -8801,7 +8816,8 @@ console.log('\n56-bis. VALIDATE BRIEF — the instruction to stop has to be AFFI
   // the four-backtick block is split in half and its content counts again
   // as an instruction.
   const mFence4 = path.join(root, 'm-fence-length.js');
-  const ANCHOR_FENCE4 = '      if (ch === fence.ch && n >= fence.n) { fence = null; continue; }';
+  // Anchor re-pointed on 4-Nov (T65): the close also demands a blank tail (`!/\\S/.test(tail)`).
+  const ANCHOR_FENCE4 = '      if (ch === fence.ch && n >= fence.n && !/\\S/.test(tail)) { fence = null; continue; }';
   const textFence4 = source.replace(ANCHOR_FENCE4,
     '      { fence = null; continue; }   // MUTANT T6: any fence closes any fence');
   fs.writeFileSync(mFence4, textFence4);
@@ -10135,6 +10151,7 @@ console.log('\n59. LEFTOVERS OF T3 AND T6 — `fable` by subagent, persisted ide
     fs.writeFileSync(p, [
       `# BRIEF — ${name}`,
       '', '## YOUR ROLE', 'lane lead',
+      '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', '- F3 · what the owner sees',   // the owner's fixed rules
       '', '## Lane size: **NORMAL**',
       '', '## Where you work', `- Folder: ${dirG2}`,
       '', '## Your files (EXCLUSIVE)', '- `a.js`',
@@ -10239,9 +10256,32 @@ console.log('\n59. LEFTOVERS OF T3 AND T6 — `fable` by subagent, persisted ide
     // gpt-5.6-sol, medium, round 2 of T4: "tests that depend on the live state of a
     // machine"; the single choice, round 3.) What is NOT done is giving green
     // without testing anything: the detail says which of the two routes was used.
-    const accepted = collection.filter((p) =>
-      cli(['validate', '--brief', p, '--lane', 'T99'], dirG2).status === 0);
-    assert('(10b) at least TWO briefs come out ACCEPTED whole (exit 0), read from disk, with BOTH forms of the block',
+    //
+    // `validate --brief` also demands the fixed rules
+    // F1 · F2 · F3 in "## Decisions already made", and NO live brief older than that
+    // date carries them with their mark (measured: 58 looked at, 0 accepted). This
+    // test belongs to the "How you stop" block, not to the fixed rules (those have the
+    // T65 block), so it counts as accepted the brief that exits 0 OR whose ONLY
+    // failure is the `field "## Decisions already made"` one. Any other failure
+    // still counts as a rejection.
+    // ALL the numbered failures ("  N. …") are counted, not only the ones that start
+    // with `field` (Codex gpt-5.6-sol, round 3 of T65, MEDIUM): a failure of another
+    // shape (e.g. the reused-terminal one) is also a rejection.
+    const onlyFixedRulesFail = (stdout) => {
+      const failureLines = String(stdout || '').split('\n').filter((l) => /^\s+\d+\. \S/.test(l));
+      return failureLines.length > 0 && failureLines.every((l) => /^\s+\d+\. field "## Decisions already made"/.test(l));
+    };
+    // CONTROL of the filter itself: with two failures, one of the fixed rules and another of a different shape, it does NOT let it through.
+    assert('(10b) preparation: `onlyFixedRulesFail` rejects an output with the fixed-rules failure PLUS another of a different shape',
+      onlyFixedRulesFail('BRIEF REJECTED — 1 failure(s):\n  1. field "## Decisions already made": missing…\n') === true &&
+      onlyFixedRulesFail('BRIEF REJECTED — 2 failure(s):\n  1. field "## Decisions already made": missing…\n  2. this brief goes to a terminal that ALREADY delivered another\n') === false &&
+      onlyFixedRulesFail('BRIEF REJECTED — 2 failure(s):\n  1. field "## Decisions already made": missing…\n  2. field "## Lane size": MISSING\n') === false &&
+      onlyFixedRulesFail('OK — the brief…\n') === false);
+    const accepted = collection.filter((p) => {
+      const r = cli(['validate', '--brief', p, '--lane', 'T99'], dirG2);
+      return r.status === 0 || onlyFixedRulesFail(r.stdout);
+    });
+    assert('(10b) at least TWO briefs come out ACCEPTED whole (exit 0, or only with the T65 fixed-rules failure), read from disk, with BOTH forms of the block',
       accepted.length >= 2,
       `${source59}: ${collection.length} looked at, accepted ${accepted.length}: ${accepted.map((p) => path.basename(p)).join(', ') || 'none'}`);
   }
@@ -11086,6 +11126,32 @@ console.log('\n61. T8 — `review`: three layers, bounded by HUNKS and a close b
     cliT8(['review', '--lane', 'T8mutAng', '--model', 'gpt-6-astra'], { STUB_PROMPT_TO: pM, STUB_VERDICT: TWO_FINDINGS }, m);
     assert('MUTANT (f): without `conditionalAngles()`, layer 2 reaches Codex EMPTY',
       !/toy-angle-t8/.test(read(pM)), read(pM).slice(0, 200));
+  }
+
+  // (f-bis) THE ANGLE «property-based tests» reaches Codex both with the default list AND with
+  // the orchestrator.config.json that ships with the skill (both lists exist and the config's one wins).
+  {
+    const reAng = /property-based tests — WHEN: the diff touches money calculations/;
+    const noConfig = path.join(root, 'there-is-no-config-t8.json');
+    const layer2 = (t) => t.slice(Math.max(0, t.indexOf('LAYER 2')), t.indexOf('LAYER 2') + 400);
+    writeA(v1);
+    const pDef = path.join(root, 'p-t8-rule-def.txt');
+    cliT8(['review', '--lane', 'T8ruleDef', '--model', 'gpt-6-astra'],
+      { STUB_PROMPT_TO: pDef, STUB_VERDICT: TWO_FINDINGS, ORCH_CONFIG: noConfig });
+    assert('(f-bis) with no config, layer 2 carries the «property-based tests» angle from the default list',
+      reAng.test(read(pDef)), layer2(read(pDef)));
+    const pCfg = path.join(root, 'p-t8-rule-cfg.txt');
+    cliT8(['review', '--lane', 'T8ruleCfg', '--model', 'gpt-6-astra'],
+      { STUB_PROMPT_TO: pCfg, STUB_VERDICT: TWO_FINDINGS,
+        ORCH_CONFIG: path.join(path.dirname(HOOK), '..', 'orchestrator.config.json') });
+    assert('  ...and with the orchestrator.config.json that ships with the skill, too',
+      reAng.test(read(pCfg)), layer2(read(pCfg)));
+    const m = mutant('rule', "  { name: 'property-based tests',", "  { name: 'something else',");
+    const pM = path.join(root, 'p-t8-rule-mut.txt');
+    cliT8(['review', '--lane', 'T8ruleMut', '--model', 'gpt-6-astra'],
+      { STUB_PROMPT_TO: pM, STUB_VERDICT: TWO_FINDINGS, ORCH_CONFIG: noConfig }, m);
+    assert('MUTANT (f-bis): without the angle in the default list, layer 2 arrives without it',
+      /LAYER 2/.test(read(pM)) && !reAng.test(read(pM)), layer2(read(pM)));
   }
   git(['checkout', '--', 'a.txt'], repoT8);
 
@@ -18004,6 +18070,353 @@ console.log('\nT57. THE AIRBAG: THE SKILL WARNS, IT DOES NOT WRITE');
   assert('T57 the REAL settings.json did not change in this section (whole file)', realFingerprint() === realBefore, realDetail());
 }
 // ===== T57-END =====
+
+// ===== T59 =====
+/* ---------------- T59. GATE `global_resource` and root warning in `validate --lane`
+ *
+ * WHY: a lane "cleaned up" with a Docker/WSL shutdown for the WHOLE machine, not only its own; and
+ * `validate` was run from the main tree on the receipt of a worktree, so the CHANGED FILES check
+ * looked at the wrong tree. Both things
+ * OBSERVE: a warning, never a block. TOY repos in the temp folder `orch-T59-*`, deleted at the end.
+ *  (a) lane + `wsl --shutdown` → warning · (b) lane + `docker compose down -v` → warning ·
+ *  (c) CONTROL lane + `docker stop my-container-T59` → silence · (d) the OWNER + `wsl --shutdown` → silence ·
+ *  (e) same command twice in the same session → one warning · (f) `validate --lane` from another git
+ *  root → `WARNING:` · (g) CONTROL from the same root → no root `WARNING:`. */
+console.log('\nT59. GLOBAL RESOURCE — a lane that shuts down everybody\'s Docker/WSL (gate global_resource) and validating from another root');
+{
+  const base59 = fs.mkdtempSync(path.join(os.tmpdir(), 'orch-T59-'));
+  try {
+    const OWNER59 = 'owner-t59';
+    const LANE59 = 'lane-t59';
+    const r59 = path.join(base59, 'repo');
+    fs.mkdirSync(r59, { recursive: true });
+    git(['init', '-q', '-b', 'master', '.'], r59);
+    git(['config', 'user.email', 't@t'], r59);
+    git(['config', 'user.name', 't'], r59);
+    fs.writeFileSync(path.join(r59, 'a.txt'), 'hello\n');
+    fs.writeFileSync(path.join(r59, '.gitignore'), '.orchestrator/\n');
+    git(['add', '-A'], r59);
+    git(['commit', '-qm', 'first'], r59);
+    cli(['start'], r59);
+    const ledgerPath59 = path.join(r59, '.git', 'orchestrator-state.json');
+    const L59 = JSON.parse(fs.readFileSync(ledgerPath59, 'utf8'));
+    L59.owner_session = OWNER59;
+    fs.writeFileSync(ledgerPath59, JSON.stringify(L59));
+    const read59 = () => JSON.parse(fs.readFileSync(ledgerPath59, 'utf8'));
+    const count59 = () => Number((read59().counters.by_gate || {}).global_resource || 0);
+    const ev59 = (cmd, sid, extra = {}, tool = 'Bash') => fire({
+      hook_event_name: 'PreToolUse', tool_name: tool, cwd: r59, session_id: sid, tool_input: { command: cmd }, ...extra,
+    });
+    const HAS59 = /resources of the WHOLE machine/;
+
+    // (a) a lane (its own session, not the owner's) + `wsl --shutdown` → warning, it OBSERVES, counted
+    const a = ev59('wsl --shutdown', LANE59);
+    assert('T59 (a) a lane that runs `wsl --shutdown` gets the global resource warning (it names "Your resources" and STOPPED)',
+      HAS59.test(a.stdout) && /\\"Your resources\\"/.test(a.stdout) && /STOPPED to the orchestrator/.test(a.stdout),
+      a.stdout.slice(0, 400));
+    assert('T59 (a) and it is PHASE 1: it neither denies nor blocks, exit 0, `global_resource` alert in OBSERVE mode',
+      a.code === 0 && !/"permissionDecision"\s*:\s*"deny"|"decision"\s*:\s*"block"/.test(a.stdout) &&
+      (read59().alerts || []).some((x) => x.gate === 'global_resource' && x.mode === 'OBSERVE') && count59() === 1,
+      `exit ${a.code} count ${count59()}`);
+    // (b) `docker compose down -v` → warning
+    const b = ev59('docker compose down -v', LANE59);
+    assert('T59 (b) a lane that runs `docker compose down -v` gets the warning', HAS59.test(b.stdout) && /docker compose down/.test(b.stdout),
+      b.stdout.slice(0, 300));
+    // (c) CONTROL: `docker stop <a specific name>` is cleaning up its own → silence, and it does not count
+    const beforeC = count59();
+    const c = ev59('docker stop my-container-T59', LANE59);
+    assert('T59 (c) CONTROL: `docker stop my-container-T59` (a named container) does NOT warn or count',
+      !HAS59.test(c.stdout) && c.code === 0 && count59() === beforeC, `${count59()} vs ${beforeC} | ${c.stdout.slice(0, 200)}`);
+    // (d) the OWNER in person + `wsl --shutdown` → silence (closing the batch does shut Docker/WSL down)
+    const beforeD = count59();
+    const d = ev59('wsl --shutdown', OWNER59);
+    assert('T59 (d) the OWNER in person with `wsl --shutdown` does NOT get the warning (nor does it count)',
+      !HAS59.test(d.stdout) && d.code === 0 && count59() === beforeD, `${count59()} vs ${beforeD} | ${d.stdout.slice(0, 200)}`);
+    // ...but a SUBAGENT of the owner (same session, with agent_id) is a lane: it does hear it
+    const dSub = ev59('wsl --shutdown', OWNER59, { agent_id: 'agent-t59', agent_type: 'general-purpose' });
+    assert('T59 (d) and a SUBAGENT launched by the owner (same session + agent_id) DOES get the warning: it is not the owner in person',
+      HAS59.test(dSub.stdout), dSub.stdout.slice(0, 300));
+    // (e) dedup per command: the SAME session, the SAME command twice → a single warning
+    const e1 = ev59('docker system prune -af', 'lane-t59-e');
+    const countE = count59();
+    const e2 = ev59('docker system prune -af', 'lane-t59-e');
+    assert('T59 (e) the same command twice in the same session: the first warns, the second is silent (a single counted warning)',
+      HAS59.test(e1.stdout) && !HAS59.test(e2.stdout) && count59() === countE, `${count59()} vs ${countE} | ${e2.stdout.slice(0, 200)}`);
+    // Beyond the minimum: the whole list in the brief warns; what is only written or searched does not.
+    const doWarn = ['wsl.exe --shutdown', 'docker system prune', 'docker stop $(docker ps -q)', 'docker rm -f $(docker ps -aq)',
+      'docker compose down', 'docker stop -a', 'cd x && docker compose -f c.yml down',
+      // shell prefixes that do not change what is executed
+      'if docker compose down -v; then :; fi', 'FOO=1 docker compose down', 'command docker system prune', 'sudo -E docker system prune',
+      'bash -lc "wsl --shutdown"',
+      // assignments with a quoted value, seven prefixes, and the -c/-Command of other shells
+      'FOO="a b" docker compose down', "FOO='a b' wsl --shutdown", 'A=1 B=2 C=3 D=4 E=5 F=6 G=7 docker compose down',
+      'pwsh -NoProfile -Command "wsl --shutdown"', 'cmd.exe /d /s /c "wsl --shutdown"',
+      // sudo options WITH an argument, and one without an argument before the command
+      'sudo -u root docker compose down', 'sudo -g docker docker system prune', 'sudo -H docker compose down',
+      // quoted argument, and options WITH an argument of the shell before its -c/-Command
+      'sudo -u "root" docker compose down', 'env -u "FOO" docker system prune',
+      'powershell -ExecutionPolicy Bypass -Command "docker compose down"', 'bash -O extglob -c "docker system prune"',
+      // macOS: Docker's virtual machine goes down with its app
+      `osascript -e 'quit app "Docker"'`, `osascript -e 'tell application "Docker Desktop" to quit'`];
+    const warned59 = doWarn.filter((cmd, i) => HAS59.test(ev59(cmd, `lane-t59-yes${i}`).stdout));
+    // COST: only the first 16 KB of the command are analysed. A hostile 300 KB command WITH NO match
+    // (`x=$(docker stop y ` repeated: without the cut, the regex takes ~19 s, measured) has to cost less than
+    // 3 s MORE than a trivial command (a shared CI machine can lose hundreds of ms on its own).
+    const filler59 = (u, n) => u.repeat(Math.ceil(n / u.length)).slice(0, n);
+    const t0base = Date.now();
+    ev59('echo hello', 'lane-t59-base');
+    const msBase = Date.now() - t0base;
+    const t0hostile = Date.now();
+    const hostile = ev59(filler59('x=$(docker stop y ', 300000), 'lane-t59-hostile');
+    const msHostile = Date.now() - t0hostile;
+    assert('T59 (a) a hostile 300 KB command with no match does not hang the hook: < 3 s more than an `echo hello`, exit 0 and no warning',
+      hostile.code === 0 && msHostile - msBase < 3000 && !HAS59.test(hostile.stdout), `exit ${hostile.code} in ${msHostile} ms (base ${msBase} ms)`);
+    // ...and a `docker compose down` INSIDE the first 16 KB of a 300 KB command still warns;
+    // beyond 16 KB it is not seen (limit declared in `references/control-phase-1-and-2.md`).
+    const within16 = ev59('docker compose down; ' + filler59('echo x; ', 300000), 'lane-t59-within16');
+    const beyond16 = ev59(filler59('echo x; ', 20000) + 'docker compose down', 'lane-t59-beyond16');
+    assert('T59 (a) a `docker compose down` within the first 16 KB of a 300 KB command warns; past KB 16 it is silent (declared limit)',
+      HAS59.test(within16.stdout) && !HAS59.test(beyond16.stdout), `${within16.stdout.slice(0, 120)} | ${beyond16.stdout.slice(0, 120)}`);
+    assert('T59 (a) the whole list warns: wsl.exe --shutdown, docker system prune, docker stop $(docker ps -q), docker rm -f $(docker ps -aq), docker compose down, docker stop -a',
+      warned59.length === doWarn.length, `warned ${warned59.length}/${doWarn.length}: ${doWarn.filter((x) => !warned59.includes(x)).join(' | ')}`);
+    const doNotWarn = ['echo "wsl --shutdown"', 'grep -n "docker compose down" docs/x.md', 'git commit -m "do not run wsl --shutdown"',
+      'docker compose up -d', 'docker rm -f my-container-T59', 'wsl --list',
+      // quoted text after a brace, and a FILTERED enumeration (cleaning up your own)
+      `python -c 'print({"docker compose down"})'`, 'docker stop $(docker ps -q --filter label=owner=T59)',
+      'docker rm -f $(docker ps -aqf name=T59)',
+      // a `-c` that is NOT a shell's does not open a command position
+      'grep -c "docker compose down" docs/x.md', 'rg -c "wsl --shutdown"', 'python -c "docker compose down"',
+      // macOS: another app, and opening Docker instead of quitting it
+      `osascript -e 'quit app "Safari"' # not docker`, `osascript -e 'tell application "Docker" to activate'`];
+    const silent59 = doNotWarn.filter((cmd, i) => !HAS59.test(ev59(cmd, `lane-t59-no${i}`).stdout));
+    assert('T59 (c) CONTROL: what is only written or searched (echo, grep, commit message, quoted text) and what shuts nothing down for others (compose up, rm with a name, filtered docker ps, wsl --list) does NOT warn',
+      silent59.length === doNotWarn.length, `silent ${silent59.length}/${doNotWarn.length}: ${doNotWarn.filter((x) => !silent59.includes(x)).join(' | ')}`);
+    const ps1 = ev59('wsl --shutdown', 'lane-t59-ps1', {}, 'PowerShell');
+    const ps2 = ev59(String.raw`& 'C:\Windows\System32\wsl.exe' --shutdown`, 'lane-t59-ps2', {}, 'PowerShell');
+    const ps3 = ev59('docker stop my-container-T59', 'lane-t59-ps3', {}, 'PowerShell');
+    assert('T59 (a) also through PowerShell: `wsl --shutdown` and `& \'C:\\…\\wsl.exe\' --shutdown` warn; CONTROL: `docker stop <name>` is silent',
+      HAS59.test(ps1.stdout) && HAS59.test(ps2.stdout) && !HAS59.test(ps3.stdout), `${ps1.stdout.slice(0, 120)} | ${ps2.stdout.slice(0, 120)} | ${ps3.stdout.slice(0, 120)}`);
+
+    // (f)/(g) `validate --lane`: the receipt lives in the git root of `r59`; it is validated from ANOTHER root and from the same one.
+    const other59 = path.join(base59, 'other-root');
+    fs.mkdirSync(other59, { recursive: true });
+    git(['init', '-q', '.'], other59);
+    const receiptsDir59 = path.join(r59, '.orchestrator', 'receipts');
+    fs.mkdirSync(receiptsDir59, { recursive: true });
+    const brief59 = path.join(r59, '.orchestrator', 'BRIEF-T59x.md');
+    fs.writeFileSync(brief59, ['# BRIEF — T59x', '', '## Affected specs', '- none', '', '## You are done when', '- the test passes', ''].join('\n'));
+    fs.writeFileSync(path.join(r59, 'a.txt'), 'goodbye\n');   // the diff the receipt declares, really in the tree
+    const rec59 = path.join(receiptsDir59, 'T59x.md');
+    fs.writeFileSync(rec59, ['# RECEIPT — T59x', '', '## STATE', 'READY', '- Recommended next step: integrate', '',
+      '## CLAIMED RESULT', '- the test passes — proof: `node x.js` -> 0 FAIL [V]', '',
+      '## FILES CHANGED', '```', ' a.txt | 2 +-', ' 1 file changed, 1 insertion(+), 1 deletion(-)', 'M\ta.txt', '```', '',
+      '## INPUTS USED', '- Allowed by the brief: a.txt', '', '## CONSTRAINTS AND DEVIATIONS', '- none: met', '',
+      '## ASSUMPTIONS AND OPEN QUESTIONS', '- none', '', '## ESCALATIONS', 'none', ''].join('\n'));
+    const ROOT59 = /^WARNING: you are validating from .* and the receipt lives in .*; the CHANGED FILES check is done on /m;
+    // From a SUBFOLDER of the other root: the warning says the literal cwd and, in brackets, its git root.
+    const otherSub59 = path.join(other59, 'sub-t59');
+    fs.mkdirSync(otherSub59, { recursive: true });
+    const f = cli(['validate', '--lane', 'T59x', '--receipt', rec59, '--brief', brief59], otherSub59);
+    const g = cli(['validate', '--lane', 'T59x', '--receipt', rec59, '--brief', brief59], r59);
+    assert('T59 (f) `validate --lane` from ANOTHER git root prints `WARNING: you are validating from <cwd> (git root <root>) and the receipt lives in <receipt root>…`',
+      ROOT59.test(f.stdout) && /you are validating from [^\n]*sub-t59 \(git root [^\n]*other-root\) and the receipt lives in [^\n]*repo;/.test(f.stdout) &&
+      /the CHANGED FILES check is done on [^\n]*sub-t59 /.test(f.stdout), f.stdout.slice(0, 600));
+    assert('T59 (g) CONTROL: from the SAME git root there is no such `WARNING:` (and validate did answer: there is a verdict)',
+      !ROOT59.test(g.stdout) && /OK —|RECEIPT REJECTED/.test(g.stdout), g.stdout.slice(0, 600));
+    assert('T59 (f) the warning does NOT block: with a receipt that passes, from ANOTHER root it also gives OK and exit 0 (same as from the same one)',
+      g.status === 0 && f.status === 0 && /^OK —/m.test(f.stdout) && /^OK —/m.test(g.stdout), `from another root ${f.status}, from the same one ${g.status} | ${f.stdout.slice(0, 300)}`);
+  } finally {
+    try { fs.rmSync(base59, { recursive: true, force: true }); } catch { /* Windows sometimes holds on to .git */ }
+  }
+  assert('T59 the toy repos `orch-T59-*` were deleted', !fs.existsSync(base59), base59);
+}
+// ===== T59-END =====
+
+// ===== T65: `validate --brief` DEMANDS THE OWNER'S FIXED RULES =====
+// F1 (reproduce before fixing), F2 (test data only through the screens) and F3 (what the owner
+// sees before the merge) go in EVERY brief. A brief written without starting from the template
+// went through without them. They are recognised by their
+// MARK (`F1 ·`), and the only way out is to declare it: `F<n> — does not apply: <reason>`.
+console.log('\nT65. VALIDATE --BRIEF DEMANDS F1 · F2 · F3 IN «DECISIONS ALREADY MADE»');
+{
+  const dir20 = path.join(root, 'issue20');
+  fs.mkdirSync(dir20, { recursive: true });
+  const brief20 = (name, text) => { const p = path.join(dir20, `BRIEF-T20-${name}.md`); fs.writeFileSync(p, text); return p; };
+  const v20 = (file, bin) => cli(['validate', '--brief', file, '--lane', 'T20'], repo, {}, bin);
+  const RE_MISSING = /field "## Decisions already made": the owner's fixed rules? F[123](?:, F[123])* (?:is|are) missing/;
+  const LINE_F2 = '- **F2 · Test data ONLY through the screens.** Never via API or SQL.';
+
+  // PREPARATION CONTROL: the base brief carries the three marks, ONCE each (they are counted, not just
+  // checked to be there: if one were twice, removing a line would not remove it from the brief).
+  const times = (m) => GOOD_BRIEF.split(m).length - 1;
+  assert('T65 preparation: GOOD_BRIEF carries the marks F1 ·, F2 · and F3 · exactly once each, inside «## Decisions already made»',
+    ['F1 ·', 'F2 ·', 'F3 ·'].every((m) => times(m) === 1) && times('## Decisions already made') === 1 && GOOD_BRIEF.includes(LINE_F2) &&
+    GOOD_BRIEF.indexOf('## Decisions already made') < GOOD_BRIEF.indexOf('F1 ·') && GOOD_BRIEF.indexOf('F3 ·') < GOOD_BRIEF.indexOf('## Lane size'),
+    `F1 ·×${times('F1 ·')} F2 ·×${times('F2 ·')} F3 ·×${times('F3 ·')}`);
+
+  // (a) With the three: OK, exit 0, and the fixed-rules failure does NOT show up.
+  const vThree = v20(brief20('three', GOOD_BRIEF));
+  assert('T65 (a) with F1 · F2 · F3 in «Decisions already made»: OK and exit 0',
+    vThree.status === 0 && /^OK — the brief/.test(vThree.stdout) && !RE_MISSING.test(vThree.stdout), vThree.stdout.slice(0, 400));
+
+  // (b) ONE is missing, not declared: REJECTED, it names the rule, the mark and the fix.
+  const NO_F2 = GOOD_BRIEF.replace(LINE_F2 + '\n', '');
+  assert('T65 preparation: the mutilated brief is left without «F2» (and keeps F1 and F3)',
+    !/\bF2\b/.test(NO_F2) && NO_F2.includes('F1 ·') && NO_F2.includes('F3 ·'));
+  const vNoF2 = v20(brief20('no-f2', NO_F2));
+  assert('T65 (b) without F2 and without declaring it: BRIEF REJECTED (exit 1) and it names «F2» and its mark «F2 ·»',
+    vNoF2.status === 1 && /BRIEF REJECTED/.test(vNoF2.stdout) &&
+    /the owner's fixed rule F2 is missing \(neither with its mark "F2 ·" nor declared "does not apply"\)/.test(vNoF2.stdout),
+    vNoF2.stdout.slice(0, 900));
+  assert('  ...and the fix says where the block is copied from and how the one that does not apply is declared',
+    /copy the "Owner's fixed rules" block of references\/brief-template\.md/.test(vNoF2.stdout) &&
+    /"F<n> — does not apply: <reason>"/.test(vNoF2.stdout), vNoF2.stdout.slice(0, 900));
+  // TWO are missing: both are named, in the plural.
+  const NO_F2_F3 = NO_F2.replace(/^- \*\*F3 · [^\n]*\n/m, '');
+  const vNoTwo = v20(brief20('no-f2-f3', NO_F2_F3));
+  assert('  ...and if F2 and F3 are missing, the failure names both: «the owner\'s fixed rules F2, F3 are missing»',
+    vNoTwo.status === 1 && /the owner's fixed rules F2, F3 are missing/.test(vNoTwo.stdout), vNoTwo.stdout.slice(0, 900));
+
+  // (c) Without the whole section (a brief written without the template, like T128–T130): REJECTED with MISSING.
+  const NO_SECTION = GOOD_BRIEF.replace(/## Decisions already made[^\n]*\n(?:- \*\*F\d[^\n]*\n)+\n/, '');
+  assert('T65 preparation: the brief without the section has no «## Decisions already made» nor any «F<n> ·»',
+    !NO_SECTION.includes('## Decisions already made') && !/\bF[123] ·/.test(NO_SECTION));
+  const vNoSection20 = v20(brief20('no-section', NO_SECTION));
+  assert('T65 (c) without «## Decisions already made»: REJECTED, the failure says MISSING and names F1 · F2 · F3',
+    vNoSection20.status === 1 && /field "## Decisions already made": MISSING, and it is where the owner's fixed rules go \(F1 · F2 · F3\)/.test(vNoSection20.stdout),
+    vNoSection20.stdout.slice(0, 900));
+
+  // (d) The escape hatch: `F2 — does not apply: <reason>` instead of the rule. ACCEPTS.
+  const NOT_APPLY = GOOD_BRIEF.replace(LINE_F2, '- F2 — does not apply: the lane only reads, it creates no test data');
+  const vNotApply = v20(brief20('not-apply', NOT_APPLY));
+  assert('T65 (d) with «F2 — does not apply: <reason>» instead of the rule: OK and exit 0',
+    vNotApply.status === 0 && /^OK — the brief/.test(vNotApply.stdout), vNotApply.stdout.slice(0, 400));
+  // ...also with a short dash and bold around it (the reason is still readable).
+  const NOT_APPLY_BOLD = GOOD_BRIEF.replace(LINE_F2, '- **F2 - does not apply:** investigation with no code, there is no data to fabricate');
+  const vBold = v20(brief20('not-apply-bold', NOT_APPLY_BOLD));
+  assert('  ...and with a short dash and bold («**F2 - does not apply:** reason») it also ACCEPTS',
+    vBold.status === 0 && /^OK — the brief/.test(vBold.stdout), vBold.stdout.slice(0, 400));
+
+  // (e) The declaration with an EMPTY reason: REJECTED with the exact fix.
+  for (const [name, line] of [['empty', '- F2 — does not apply:'], ['empty-bold', '- **F2 — does not apply:**   '], ['empty-spaces', '- F2 — does not apply:    ']]) {
+    const vEmpty = v20(brief20(`reason-${name}`, GOOD_BRIEF.replace(LINE_F2, line)));
+    assert(`T65 (e) «${line.trim()}» (empty reason): REJECTED and it asks for «F2 — does not apply: <reason>» with the reason written`,
+      vEmpty.status === 1 && /the fixed rule F2 is declared "does not apply" WITHOUT a reason or badly written/.test(vEmpty.stdout) &&
+      /Exact fix: "F2 — does not apply: <reason>"/.test(vEmpty.stdout), vEmpty.stdout.slice(0, 900));
+  }
+  // Several dashes in a row («F2 --- does not apply: reason») is not the form (Codex, round 1 of T65, MEDIUM).
+  const vThreeDashes = v20(brief20('three-dashes', GOOD_BRIEF.replace(LINE_F2, '- F2 --- does not apply: reason written')));
+  assert('  ...and «F2 --- does not apply: reason» (three dashes): REJECTED with the exact form',
+    vThreeDashes.status === 1 && /the fixed rule F2 is declared "does not apply" WITHOUT a reason or badly written/.test(vThreeDashes.stdout), vThreeDashes.stdout.slice(0, 900));
+  // The MARK followed by «does not apply» («F2 · does not apply: investigation») is neither the rule nor the exemption
+  // (Codex, round 3 of T65, MEDIUM): before, it counted as F2 present.
+  const vMarkNotApply = v20(brief20('mark-not-apply', GOOD_BRIEF.replace(LINE_F2, '- **F2 · does not apply:** investigation with no data')));
+  assert('  ...and «F2 · does not apply: reason» (the mark with «does not apply» after it): REJECTED, it does not count as F2 present',
+    vMarkNotApply.status === 1 && /the fixed rule F2 is declared "does not apply" WITHOUT a reason or badly written/.test(vMarkNotApply.stdout), vMarkNotApply.stdout.slice(0, 900));
+  // ...with any emphasis in front of the «does not apply», not only bold (Codex, round 4 of T65).
+  for (const [name, line] of [['italic', '- F2 · *does not apply: investigation*'], ['underscore', '- F2 · _does not apply: reason_'], ['no-emphasis', '- F2 · does not apply: reason']]) {
+    const v = v20(brief20(`mark-not-apply-${name}`, GOOD_BRIEF.replace(LINE_F2, line)));
+    assert(`  ...and «${line.slice(2)}»: REJECTED, it does not count as F2 present`,
+      v.status === 1 && /the fixed rule F2 is declared "does not apply" WITHOUT a reason or badly written/.test(v.stdout), v.stdout.slice(0, 900));
+  }
+  // A declaration with no dash or colon («F2 does not apply») is not valid either: the form is said.
+  const vNoForm = v20(brief20('not-apply-no-form', GOOD_BRIEF.replace(LINE_F2, '- F2 does not apply because yes')));
+  assert('  ...and «F2 does not apply because yes» (no dash or colon): REJECTED with the exact form',
+    vNoForm.status === 1 && /the fixed rule F2 is declared "does not apply" WITHOUT a reason or badly written/.test(vNoForm.stdout), vNoForm.stdout.slice(0, 900));
+
+  // (f) The marks INSIDE a code fence do not count: a quoted example is not a rule given.
+  const IN_FENCE = GOOD_BRIEF.replace(LINE_F2, '```\n' + LINE_F2 + '\n```');
+  const vFence = v20(brief20('in-fence', IN_FENCE));
+  assert('T65 (f) the mark «F2 ·» inside a code fence does NOT count: REJECTED for missing F2',
+    vFence.status === 1 && /the owner's fixed rule F2 is missing/.test(vFence.stdout), vFence.stdout.slice(0, 900));
+  // ...nor the WHOLE SECTION quoted inside a fence (Codex gpt-5.6-sol, round 1 of T65, HIGH): the
+  // heading inside a code block is not the section, and its example marks are not rules.
+  const SECTION_IN_FENCE = NO_SECTION.replace('## Lane size: **NORMAL**',
+    '```md\n## Decisions already made\n- F1 · example\n- F2 · example\n- F3 · example\n```\n\n## Lane size: **NORMAL**');
+  const vSectionInFence = v20(brief20('section-in-fence', SECTION_IN_FENCE));
+  assert('  ...and «## Decisions already made» with the three marks, all INSIDE a fence: REJECTED with MISSING (it is not the section)',
+    vSectionInFence.status === 1 && /field "## Decisions already made": MISSING/.test(vSectionInFence.stdout), vSectionInFence.stdout.slice(0, 900));
+  // ...nor a fence «closed» with a line that carries text after it («``` comment»): in Markdown that is
+  // content, the fence stays open and the marks that come later are still inside (Codex, round 3
+  // of T65, HIGH; fixed in `linesOutsideFence`).
+  const CLOSE_WITH_TEXT = NO_SECTION.replace('## Lane size: **NORMAL**',
+    '## Decisions already made\n```\nexample\n``` comment\n' + LINE_F2.replace('F2', 'F1') + '\n' + LINE_F2 + '\n' + LINE_F2.replace('F2', 'F3') + '\n```\n\n## Lane size: **NORMAL**');
+  const vCloseWithText = v20(brief20('close-with-text', CLOSE_WITH_TEXT));
+  assert('  ...and «``` comment» does NOT close the fence: the three marks that come after it are still inside, REJECTED (F1, F2, F3 missing)',
+    vCloseWithText.status === 1 && /the owner's fixed rules F1, F2, F3 are missing/.test(vCloseWithText.stdout), vCloseWithText.stdout.slice(0, 900));
+  // ...whereas the closing fence with only spaces after it («```   ») DOES close: the marks after it count.
+  const CLOSE_WITH_SPACES = CLOSE_WITH_TEXT.replace('``` comment\n', '```   \n').replace(LINE_F2.replace('F2', 'F3') + '\n```\n', LINE_F2.replace('F2', 'F3') + '\n');
+  const vCloseWithSpaces = v20(brief20('close-with-spaces', CLOSE_WITH_SPACES));
+  assert('  ...and «```   » (only spaces after it) DOES close the fence: the three marks after it count, OK and exit 0',
+    vCloseWithSpaces.status === 0 && /^OK — the brief/.test(vCloseWithSpaces.stdout), vCloseWithSpaces.stdout.slice(0, 600));
+  // ...and the other way round: an `## example` inside a fence BEFORE the real rules does not cut the section.
+  const CUT_IN_FENCE = GOOD_BRIEF.replace('## Decisions already made — not re-litigated, not invented\n',
+    '## Decisions already made — not re-litigated, not invented\n```\n## quoted heading example\n```\n');
+  const vCutInFence = v20(brief20('cut-in-fence', CUT_IN_FENCE));
+  assert('  ...and an «## example» inside a fence before F1 · F2 · F3 does NOT cut the section: OK and exit 0',
+    vCutInFence.status === 0 && /^OK — the brief/.test(vCutInFence.stdout), vCutInFence.stdout.slice(0, 600));
+  // ...and a mark in ANOTHER section does not count either: the block goes in «Decisions already made».
+  const OUTSIDE = NO_F2.replace('## NEVER YOURS\n', '## NEVER YOURS\n' + LINE_F2 + '\n');
+  const vOutside = v20(brief20('outside-section', OUTSIDE));
+  assert('  ...and «F2 ·» in ANOTHER section (NEVER YOURS) does not count either: REJECTED for missing F2',
+    vOutside.status === 1 && /the owner's fixed rule F2 is missing/.test(vOutside.stdout), vOutside.stdout.slice(0, 900));
+  // ...nor a MENTION in the middle of another sentence: the template itself names «`F1 ·`, `F2 ·`, `F3 ·`» in its
+  // explanation line, and copying it without the three rules cannot give green.
+  const MENTION = NO_F2.replace('## Decisions already made — not re-litigated, not invented\n',
+    '## Decisions already made — not re-litigated, not invented\n' +
+    '**Owner\'s fixed rules.** `validate --brief` demands the three by their mark (`F1 ·`, `F2 ·`, `F3 ·`).\n');
+  const vMention = v20(brief20('mention', MENTION));
+  assert('  ...and the MENTION «`F2 ·`» in the middle of a prose sentence does not count either: REJECTED for missing F2',
+    vMention.status === 1 && /the owner's fixed rule F2 is missing/.test(vMention.stdout), vMention.stdout.slice(0, 900));
+  // And the other way round: a mention of «does not apply» in the middle of another line is NOT a broken declaration if the rule
+  // is given with its mark on its own line (without this, «…unless F2 does not apply» rejected a correct brief).
+  const MENTION_NOT_APPLY = GOOD_BRIEF.replace('- **F3 · What the owner sees before the merge.**',
+    '- **F3 · What the owner sees before the merge.** (If F2 does not apply in your lane, say so.)');
+  const vMentionNotApply = v20(brief20('mention-not-apply', MENTION_NOT_APPLY));
+  assert('  ...and «(If F2 does not apply…)» in the middle of the F3 line, with F2 · given on its own: OK and exit 0',
+    vMentionNotApply.status === 0 && /^OK — the brief/.test(vMentionNotApply.stdout), vMentionNotApply.stdout.slice(0, 600));
+  // A rule given with its mark AND also declared broken on another line: the mark wins (it is not rejected).
+  const DOUBLE = GOOD_BRIEF.replace(LINE_F2, LINE_F2 + '\n- F2 — does not apply:');
+  const vDouble = v20(brief20('mark-and-broken', DOUBLE));
+  assert('  ...and «F2 ·» given and also an empty «F2 — does not apply:» on another line: the mark wins, OK and exit 0',
+    vDouble.status === 0 && /^OK — the brief/.test(vDouble.stdout), vDouble.stdout.slice(0, 600));
+  // Numbered instead of with a dash (`1. **F1 · …`): it is also an item that starts with the rule.
+  const NUMBERED = GOOD_BRIEF.replace('- **F1 · ', '1. **F1 · ').replace('- **F2 · ', '2. **F2 · ').replace('- **F3 · ', '3. **F3 · ');
+  const vNumbered = v20(brief20('numbered', NUMBERED));
+  assert('  ...and the three in a NUMBERED list («1. **F1 · …»): OK and exit 0',
+    vNumbered.status === 0 && /^OK — the brief/.test(vNumbered.stdout), vNumbered.stdout.slice(0, 600));
+
+  // (g) CRLF (this machine's trap): with Windows line endings the fixed-rules check
+  // still recognises the three marks (the «Decisions already made» failure does NOT show up). Exit 0 is not
+  // asserted: THIS synthetic CRLF brief was already rejected by HEAD's script for «## You are done
+  // when: no item with a recognizable bullet» (measured on 4-Nov with the clean copy of HEAD) —
+  // a pre-existing limit, unrelated to T65, noted in the report.
+  const vCRLF = v20(brief20('crlf', GOOD_BRIEF.replace(/\n/g, '\r\n')));
+  assert('T65 (g) the same brief with CRLF: the fixed-rules failure does NOT show up (the marks are read with \\r)',
+    !RE_MISSING.test(vCRLF.stdout) && !/field "## Decisions already made"/.test(vCRLF.stdout), vCRLF.stdout.slice(0, 400));
+  const vCRLFnoF2 = v20(brief20('crlf-no-f2', NO_F2.replace(/\n/g, '\r\n')));
+  assert('  ...and in CRLF WITHOUT F2 the fixed-rules failure DOES show up (the check is not turned off by \\r)',
+    vCRLFnoF2.status === 1 && /the owner's fixed rule F2 is missing/.test(vCRLFnoF2.stdout), vCRLFnoF2.stdout.slice(0, 600));
+
+  // (h) The other `validate` failures keep showing up the same with the check in place (they are not covered up).
+  assert('T65 (h) the BAD brief of block 26 still catches its five usual defects, and NOT the fixed-rules one',
+    vBad.status === 1 && !RE_MISSING.test(vBad.stdout) && /no item with a recognizable bullet/.test(vBad.stdout) &&
+    /it says neither NORMAL nor BIG/.test(vBad.stdout) && /it is unfilled/.test(vBad.stdout), vBad.stdout.slice(0, 900));
+
+  // MUTANT: without the call to the check, the brief WITHOUT F2 is accepted. If this did not
+  // go green-with-mutant, test (b) would be decoration.
+  const P20 = '  failures.push(...fixedRulesFailures(text));';
+  assert('T65 MUTANT preparation: the call to the check exists as is in validateBrief', source.includes(P20));
+  const m20 = path.join(dir20, 'm-no-fixed.js');
+  fs.writeFileSync(m20, source.replace(P20, '  /* MUTANT T65: without the fixed-rules check */'));
+  const vMut = v20(brief20('no-f2-mutant', NO_F2), m20);
+  assert('T65 MUTANT: without the check, the brief WITHOUT F2 is ACCEPTED (exit 0) — test (b) can fail',
+    vMut.status === 0 && /^OK — the brief/.test(vMut.stdout), vMut.stdout.slice(0, 400));
+  const vMutNoSection = v20(brief20('no-section-mutant', NO_SECTION), m20);
+  assert('  ...and the brief WITHOUT the section is also ACCEPTED with the mutant — test (c) can fail',
+    vMutNoSection.status === 0 && /^OK — the brief/.test(vMutNoSection.stdout), vMutNoSection.stdout.slice(0, 400));
+}
+// ===== T65-END =====
 
 /* ------------------------------ T58. macOS, SIMULATED (process.platform faked) */
 
