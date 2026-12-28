@@ -1069,6 +1069,52 @@ assert('SKILL.md orders measuring the lane size and naming the mini-orchestrator
   /Lane size/.test(skillMd) && skillMd.includes('references/mini-orchestrator.md'));
 assert('the CLI offers the "specs" subcommand', subcommands.includes('specs'));
 
+// 1.3.0 (Codex gpt-5.6-sol r11 on 1.2.0, LOW): a LANE runs what its brief tells it to run, but it
+// never reads SKILL.md and has no `${CLAUDE_PLUGIN_ROOT}` in its Bash. So a command the template
+// hands it cannot name the skill's script as `~/.claude/skills/orq/…` or `$HOME/.claude/skills/orq/…`
+// (that folder does not exist when the skill is installed as a plugin), nor as a relative
+// `scripts/…` (that does not exist in a client repository). It names it `"<ORQ>/scripts/…"`, and
+// the template's header tells the orchestrator how to fill `<ORQ>` in: by hand and as a plugin.
+function briefOrqProblems(txt) {
+  const problems = [];
+  const OLD_ROOT = /(?:~|\$HOME|\$\{HOME\})\/\.claude\/skills\/orq/;
+  const isCmd = (l) => /^\s*node\s/.test(l) || l.includes('`node ');
+  let orqCmds = 0;
+  txt.split('\n').forEach((l, i) => {
+    // Any path INTO the skill's folder, command or not (a command wrapped over two lines).
+    if (/\.claude\/skills\/orq\//.test(l)) problems.push(`line ${i + 1}: a path into ~/.claude/skills/orq/`);
+    if (!isCmd(l)) return;
+    if (OLD_ROOT.test(l)) problems.push(`line ${i + 1}: a lane command names ~/.claude/skills/orq or $HOME/.claude/skills/orq`);
+    for (const m of l.matchAll(/node\s+("?)([^\s"`]*)orchestrator-control\.js/g)) {
+      if (m[1] === '"' && m[2] === '<ORQ>/scripts/') orqCmds++;
+      else problems.push(`line ${i + 1}: the script is run as ${m[1]}${m[2]}orchestrator-control.js, not "<ORQ>/scripts/orchestrator-control.js"`);
+    }
+  });
+  if (orqCmds < 2) problems.push(`only ${orqCmds} lane command(s) run "<ORQ>/scripts/orchestrator-control.js" (review and specs expected)`);
+  const fence = txt.indexOf('````markdown');
+  const head = fence > 0 ? txt.slice(0, fence) : '';
+  const note = ['`<ORQ>` is the skill\'s folder', 'ABSOLUTE', '~/.claude/skills/orq', '$CLAUDE_CONFIG_DIR/skills/orq',
+    'plugin', '${CLAUDE_PLUGIN_ROOT}', 'already filled in'];
+  const missing = note.filter((s) => !head.includes(s));
+  if (missing.length) problems.push(`the header (before the template block) lacks the <ORQ> note: ${missing.join(' | ')}`);
+  return problems;
+}
+const orqProblems = briefOrqProblems(briefTpl);
+assert('the brief template runs the skill\'s script as "<ORQ>/scripts/…" in every lane command, never ~/.claude/skills/orq nor $HOME/.claude/skills/orq, and its header says how to fill <ORQ> (by hand and as a plugin)',
+  orqProblems.length === 0, orqProblems.join(' · '));
+// MUTANTS, taken from the REAL file: the check has to know how to FAIL.
+const firstOrq = '"<ORQ>/scripts/orchestrator-control.js"';
+assert('  MUTANT: the old `~/.claude/skills/orq/scripts/` back in a lane command -> FAILS',
+  briefOrqProblems(briefTpl.replace(firstOrq, '~/.claude/skills/orq/scripts/orchestrator-control.js')).length > 0);
+assert('  MUTANT: `$HOME/.claude/skills/orq/scripts/` in a lane command -> FAILS',
+  briefOrqProblems(briefTpl.split(firstOrq).join('"$HOME/.claude/skills/orq/scripts/orchestrator-control.js"')).length > 0);
+assert('  MUTANT: a relative `scripts/orchestrator-control.js` in a lane command -> FAILS',
+  briefOrqProblems(briefTpl.replace(firstOrq, 'scripts/orchestrator-control.js')).length > 0);
+assert('  MUTANT: the header without the <ORQ> note -> FAILS',
+  briefOrqProblems(briefTpl.replace('`<ORQ>` is the skill\'s folder', 'The skill\'s folder')).length > 0);
+assert('  MUTANT: the note without the plugin case -> FAILS',
+  briefOrqProblems(briefTpl.split('${CLAUDE_PLUGIN_ROOT}').join('the plugin root')).length > 0);
+
 const codeVars = [...new Set([...script.matchAll(/process\.env\.(ORCH_[A-Z_]+)/g)].map((m) => m[1]))];
 const docVars = [...new Set([...doc.matchAll(/(ORCH_[A-Z_]+)/g)].map((m) => m[1]))];
 for (const v of codeVars) {

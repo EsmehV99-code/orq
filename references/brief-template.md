@@ -8,6 +8,15 @@ cites functions, headings or text to search for (`handlePreToolUse`, "the `Agent
 yours (on 09-21 T6 moved everything and T4 and T8 were born with dead citations); a `path:line` is only
 valid in a receipt, which speaks of a fixed SHA.
 
+**`<ORQ>` is the skill's folder, and you write it ABSOLUTE.** Every command in this template that the
+lane runs names the skill's script as `"<ORQ>/scripts/…"`, because the lane never reads `SKILL.md`
+and has no `${CLAUDE_PLUGIN_ROOT}` in its Bash: a path that only you can resolve is a path that does
+not exist for it. Replace `<ORQ>` with the absolute form of `~/.claude/skills/orq` if the skill was
+installed by hand (`$CLAUDE_CONFIG_DIR/skills/orq` if that variable is set), or, if it was installed
+as a **plugin**, with the plugin folder — the one your own `SKILL.md` shows you as
+`${CLAUDE_PLUGIN_ROOT}`, already filled in. Forward slashes, even on Windows, and no `~`: inside the
+quotes it does not expand. An `<ORQ>` left unfilled is an unfilled `<…>` like any other.
+
 **Before dispatching, re-read your own brief against STEP 4.3 (`references/laws.md`).** That is
 where most mistakes happen.
 
@@ -141,7 +150,7 @@ Outside this you do not write. If you think you need to touch something of anoth
 ## Skills and tools you HAVE to use  ← from STEP 1 (`references/recon.md`), already resolved
 - `<skill>` — <exactly when>. Mandatory because <reason>.
 - `<review skill/command>` — before proposing anything. The Codex round goes **with the brief inside**:
-  `node scripts/orchestrator-control.js review --model gpt-5.6-sol --lane T<n> --brief <path of THIS brief> --out ~/dev/codex-out/T<n>-r<k>.md 2> ~/dev/codex-out/T<n>-r<k>.log`
+  `node "<ORQ>/scripts/orchestrator-control.js" review --model gpt-5.6-sol --lane T<n> --brief <path of THIS brief> --out ~/dev/codex-out/T<n>-r<k>.md 2> ~/dev/codex-out/T<n>-r<k>.log`
   (add `--risks "<what worries you>"` if you know where it can break). Without `--brief`, the reviewer
   does not have the contract and layer 3 is skipped: it says so in its output. The `2> .log` keeps the
   error output, which is where Codex writes its `model:` line: your receipt quotes it literally, with the
@@ -212,7 +221,7 @@ old spec sitting next to new code makes the next session build on a lie.
 *(Leave only the lines that apply. `validate` rejects the receipt if a listed spec is not in the
 diff, and also if the diff touches code that `specs-map.json` maps to a spec that is not in the diff
 — unless it is declared here as "no change" with a reason. Before closing you can check what the map
-requires with `node ~/.claude/skills/orq/scripts/orchestrator-control.js specs`.)*
+requires with `node "<ORQ>/scripts/orchestrator-control.js" specs`.)*
 
 ## If the load warning reaches you (half-height mark)
 
