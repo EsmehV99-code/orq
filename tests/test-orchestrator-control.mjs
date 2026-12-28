@@ -19034,7 +19034,7 @@ console.log('\nT62. THE PROOF OF THE RECEIPT IS RUN BY `prove.js`, AND `validate
   } else console.log(`  NOT CHECKED  T62 (o) with bash: it is not at ${bash62}`);
 
   // MUTANT: without comparing the content, code changed after proving GOES THROUGH. Otherwise (c) would be decoration.
-  const P62 = '  const changed = [...new Set([...before.keys(), ...now.keys()])].filter((q) => before.get(q) !== now.get(q)).sort();';
+  const P62 = '  const changed = [...new Set([...before.keys(), ...now.keys()])].filter((q) => before.get(q) !== now.get(q)).sort((a, b) => (a < b ? -1 : 1));';
   assert('T62 preparation of the MUTANT: the comparison exists as is', source.includes(P62));
   const m62 = path.join(dir62, 'm-no-compare.js');
   fs.writeFileSync(m62, source.replace(P62, '  const changed = []; /* MUTANT T62 */'));

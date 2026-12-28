@@ -12457,7 +12457,7 @@ function gradeProof(brief, cwd, lane, state, delivered, papers) {
   if (alive === null) { out.warnings.push(`the folder where it was proved is no longer there (${t.folder}): ${blind}`); return out; }
   const before = p.before, now = folderContents(alive);
   if (now === null) { serious(`git could not tell me what is in ${alive} now: ${blind}`); return out; }   // a READY does not go through blind
-  const changed = [...new Set([...before.keys(), ...now.keys()])].filter((q) => before.get(q) !== now.get(q)).sort();
+  const changed = [...new Set([...before.keys(), ...now.keys()])].filter((q) => before.get(q) !== now.get(q)).sort((a, b) => (a < b ? -1 : 1));
   // The orchestration's own papers are written AFTER proving, and that is normal.
   const own = papers.map((x) => path.relative(realPathOf(alive), realPathOf(x)));
   const count = changed.filter((q) => !/^\.orchestrator\//.test(q) && !own.some((x) => samePath(x, q)));

@@ -1175,7 +1175,7 @@ if (!process.env.ORQ_INSIDE_F) {
 // GitHub runs ALL the suites, on both systems, and the README names them all: a new suite nobody writes down in both
 // places is a suite nobody runs.
 {
-  const named = (txt, re) => [...new Set([...String(txt || '').matchAll(re)].map((m) => `${m[1]}.mjs`))].sort().join(' ');
+  const named = (txt, re) => [...new Set([...String(txt || '').matchAll(re)].map((m) => `${m[1]}.mjs`))].sort((a, b) => (a < b ? -1 : 1)).join(' ');
   const ci = read(`${SKILL}/.github/workflows/tests.yml`) || '';
   const inCi = (yml) => named(yml, /^\s*run: node tests\/(test-[\w-]+)\.mjs\s*$/gm);
   assert('GitHub runs exactly the suites of tests/', inCi(ci) === SUITES_F.join(' '), `it runs: ${inCi(ci) || 'none'}`);

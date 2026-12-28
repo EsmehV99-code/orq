@@ -474,7 +474,7 @@ console.log('\nG. T65: THE CHECK OF THE FIXED RULES (F1 · F2 · F3) DOES NOT GE
     const p = path.join(root, `BRIEF-T20-${name}.md`);
     fs.writeFileSync(p, briefWith(decisions, tools));
     const t0 = Date.now();
-    const r = spawnSync('node', [HOOK, 'validate', '--brief', p, '--lane', 'T20'], {
+    const r = spawnSync(process.execPath, [HOOK, 'validate', '--brief', p, '--lane', 'T20'], {
       cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 60000,
       env: { ...process.env, ORCH_TEMPLATE: path.join(path.dirname(path.dirname(HOOK)), 'references', 'brief-template.md') },
     });
@@ -498,7 +498,7 @@ console.log('\nG. T65: THE CHECK OF THE FIXED RULES (F1 · F2 · F3) DOES NOT GE
   // A fence opened and never closed after the marks: what is inside does not count, and it does not hang.
   validateAdv('fence opened and not closed after the marks', '```\n- F1 · a\n- F2 · b\n- F3 · c\n' + '- x\n'.repeat(1000), 1);
   // Odd characters: NUL, BOM and bidi inside the section.
-  validateAdv('NUL, BOM and bidi in the section', '﻿- F1 · a\u0000\n- F2 · b‮\n- F3 · c', 0);
+  validateAdv('NUL, BOM and bidi in the section', '\uFEFF- F1 · a\u0000\n- F2 · b\u202E\n- F3 · c', 0);
   // The section completely empty.
   validateAdv('empty «Decisions already made» section', '', 1);
   // LONG LINES OF SPACES (Codex gpt-5.6-sol, round 3 of T65, HIGH; measured:
@@ -541,7 +541,7 @@ console.log('\nG. T65: THE CHECK OF THE FIXED RULES (F1 · F2 · F3) DOES NOT GE
   for (const n of [6000, 200000]) {
     const sp = ' '.repeat(n), t0 = Date.now();
     const said = proveDeclaration(['- prove' + sp + '— does not apply:' + sp + 'reason' + sp + 'x', sp + '- prove ' + sp + ':' + sp + 'no' + sp].join('\n'));
-    const orders = [sp + ORDER + sp, 'node' + sp + 'scripts/prove.js' + sp + '--lane' + sp + 'T20' + sp + '--command' + sp + '"x"', '- "' + sp + 'prove.js' + sp].map(proveCommand);
+    const orders = [sp + ORDER + sp, 'node' + sp + 'scripts/prove.js' + sp + '--lane' + sp + 'T20' + sp + '--command' + sp + '"x"', '- "' + sp + 'prove.js' + sp].map((l) => proveCommand(l));
     const ms = Date.now() - t0;
     inv(`prove in process: ${n} spaces → ${ms} ms (<${LINEAR_CAP_MS}) and reads right (the reason, two orders and a line that is not one)`,
       ms < LINEAR_CAP_MS && !!said && /reason/.test(said.reason || '') && !!orders[0] && !!orders[1] && orders[2] === null);
