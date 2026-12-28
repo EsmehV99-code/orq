@@ -13,8 +13,9 @@
  * timeouts). They are here so they do not come back.
  */
 import { fileURLToPath } from 'node:url';
-import { spawnSync, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -22,6 +23,7 @@ import path from 'node:path';
 // has to be tested (a lane carries it in its worktree). Without the variable, the
 // script that sits next to this file is tested: the tree this suite lives in.
 const HOOK = process.env.ORQ_HOOK || fileURLToPath(new URL('../scripts/orchestrator-control.js', import.meta.url));
+if (!fs.existsSync(HOOK)) { console.error(`I CANNOT TEST: ${HOOK} does not exist${process.env.ORQ_HOOK ? ' (ORQ_HOOK says so)' : ''}`); process.exit(1); }
 const CEILING_MS = 15000; // the tightest timeout it is wired with
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orch-adv-'));
@@ -45,7 +47,9 @@ const probe = (name, fn) => {
   const t0 = Date.now();
   let r;
   try { r = fn(); } catch (e) { r = { code: 'EXCEPTION ' + e.message }; }
-  const ms = Date.now() - t0;
+  // The ceiling is the HOOK's: if the case launched it, what counts is what the hook took, not preparing the case (a
+  // whole `start` in another process). With the machine loaded, that preparation gave false reds.
+  const ms = r && r.ms !== undefined ? r.ms : Date.now() - t0;
   const good = r.code === 0 && ms < CEILING_MS;
   if (!good) bad++;
   console.log(`  ${good ? 'OK   ' : 'FAIL '} ${name.padEnd(52)} exit=${r.code} ${ms}ms`);
@@ -63,12 +67,13 @@ const ev = (extra = {}) => JSON.stringify({
 // state and warned them at every turn close). Launching from the temp repo, the
 // fallback lands inside it and is deleted with everything else.
 const launch = (input, env = {}) => {
+  const t0 = Date.now();
   const r = spawnSync('node', [HOOK], {
     input, encoding: 'utf8', windowsHide: true, timeout: 60000,
     cwd: repo,
     env: { ...process.env, ...env },
   });
-  return { code: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
+  return { code: r.status, stdout: r.stdout || '', stderr: r.stderr || '', ms: Date.now() - t0 };
 };
 
 console.log('\nA. HOSTILE INPUTS');
@@ -445,6 +450,185 @@ const goodCli = spawnSync('node', [HOOK, 'selftest'], {
   encoding: 'utf8', windowsHide: true, timeout: 30000, cwd: repo,
 });
 inv('...and it exits 0 when everything passes', goodCli.status === 0);
+
+console.log('\nG. T65: THE CHECK OF THE FIXED RULES (F1 · F2 · F3) DOES NOT GET IN THE WAY');
+// `validate --brief` demands the owner's three fixed rules in
+// "## Decisions already made". What is tested here is not that it DETECTS (that is in the
+// other suite, block T65): it is tested that with hostile inputs it ANSWERS —exit 0
+// or 1, never crashed or hung— and within the ceiling.
+{
+  // The way the gate is proved is mandatory too; "does not apply" unless the test brings something else.
+  const PROVE_NOT = '- prove — does not apply: adversarial test';
+  const briefWith = (decisions, tools = PROVE_NOT) => [
+    '# T20 — adversarial', '', '## YOUR ROLE', 'lane lead', '',
+    '## Decisions already made', decisions, '',
+    '## Skills and tools you HAVE to use', tools, '',
+    '## What you do — and what you do NOT', '- test the contract', '',
+    '## Lane size: **NORMAL**', '', '## Where you work', `- Folder: ${repo}`, '',
+    '## Your files (EXCLUSIVE)', '- a.js', '', '## How it is verified HERE', '- `node --check a.js`', '',
+    '## Affected specs', '- none', '',
+    '## ESCALATE IF', '- you stop with `STOPPED · reason: … · need: … · from whom: orchestrator` via SendMessage to the orchestrator', '',
+    '## NEVER YOURS', '- merging', '', '## You are done when', '- the thing works', '', '## Your receipt', '- RECEIPT.md', '',
+  ].join('\n');
+  const validateAdv = (name, decisions, expected, tools) => {
+    const p = path.join(root, `BRIEF-T20-${name}.md`);
+    fs.writeFileSync(p, briefWith(decisions, tools));
+    const t0 = Date.now();
+    const r = spawnSync(process.execPath, [HOOK, 'validate', '--brief', p, '--lane', 'T20'], {
+      cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 60000,
+      env: { ...process.env, ORCH_TEMPLATE: path.join(path.dirname(path.dirname(HOOK)), 'references', 'brief-template.md') },
+    });
+    const ms = Date.now() - t0;
+    const answered = (r.status === 0 || r.status === 1) && !/crashed|TypeError|RangeError|at validateBrief/.test(r.stderr || '');
+    const good = answered && ms < CEILING_MS && (expected === undefined || r.status === expected);
+    if (!good) bad++;
+    console.log(`  ${good ? 'OK   ' : 'FAIL '} ${name.padEnd(52)} exit=${r.status} ${ms}ms${expected !== undefined ? ` (expected ${expected})` : ''}`);
+    return r;
+  };
+  // 2 MB of "F1 F2 F3 does not apply" without the exact form: it answers (rejects) without hanging in the regexes.
+  validateAdv('2 MB of «F1 F2 F3 does not apply» with no form', 'F1 F2 F3 does not apply '.repeat(88000), 1);
+  // 50,000 empty declarations: the message does not grow without a cap nor crash. And it is MEASURED: the output
+  // fits in 4 KB (one broken per rule), not 50,000 failures (Codex, round 1 of T65, LOW).
+  const r50k = validateAdv('50,000 empty «F2 — does not apply:» declarations', '- F2 — does not apply:\n'.repeat(50000), 1);
+  inv('...and its output does not grow with the lines: under 4 KB and ONE single failure for F2',
+    (r50k.stdout || '').length < 4096 && ((r50k.stdout || '').match(/the fixed rule F2 is declared/g) || []).length === 1);
+  // The three marks, but 30,000 lines of noise around them: it accepts, and in time.
+  validateAdv('the three marks among 30,000 lines of noise',
+    '- **F1 · a.**\n' + '- noise\n'.repeat(30000) + '- **F2 · b.**\n- **F3 · c.**', 0);
+  // A fence opened and never closed after the marks: what is inside does not count, and it does not hang.
+  validateAdv('fence opened and not closed after the marks', '```\n- F1 · a\n- F2 · b\n- F3 · c\n' + '- x\n'.repeat(1000), 1);
+  // Odd characters: NUL, BOM and bidi inside the section.
+  validateAdv('NUL, BOM and bidi in the section', '\uFEFF- F1 · a\u0000\n- F2 · b\u202E\n- F3 · c', 0);
+  // The section completely empty.
+  validateAdv('empty «Decisions already made» section', '', 1);
+  // LONG LINES OF SPACES (Codex gpt-5.6-sol, round 3 of T65, HIGH; measured:
+  // with the earlier expression 1,000 spaces = 196 ms, 3,000 = 5 s, 6,000 did not finish in 60 s).
+  // End to end: 100,000 spaces + "x" between the three marks → accepts, within the ceiling.
+  validateAdv('100,000 spaces + «x» between the marks',
+    '- F1 · a\n' + ' '.repeat(100000) + 'x\n- ' + ' '.repeat(100000) + 'F2 · b\n- F3 · c', 0);
+  // And IN PROCESS, without the cost of starting node: the reader of the fixed rules with 6,000 and with
+  // 200,000 spaces, in the three positions where the old expression got stuck. The cap was 100 ms and gave false
+  // reds with the machine loaded (up to 151 ms; 2-20 is usual). It is 2 s: a reader that gets stuck goes over 50 s
+  // already with 100,000 spaces (measured with `/\s+$/`).
+  const LINEAR_CAP_MS = 2000;
+  const { itemBody, briefFixedRules, linesOutsideFence, proveCommand, proveDeclaration } = createRequire(import.meta.url)(HOOK);
+  for (const n of [6000, 200000]) {
+    const lines = [' '.repeat(n) + 'x', '- ' + ' '.repeat(n) + 'F1', '- **' + ' '.repeat(n) + 'F2 · b', ' '.repeat(n) + '- F3 — does not apply:'];
+    const t0 = Date.now();
+    const r = briefFixedRules(lines.join('\n'));
+    const c = itemBody(lines[0]);
+    const ms = Date.now() - t0;
+    inv(`in process: ${n} spaces in four line shapes → ${ms} ms (<${LINEAR_CAP_MS}) and reads right (F2 present, F3 broken)`,
+      ms < LINEAR_CAP_MS && r.present.has('F2') && r.broken.some((x) => x.rule === 'F3') && c === 'x');
+  }
+  // The closing fence with text after it does NOT close (Codex, round 3 of T65, HIGH): `linesOutsideFence` in process.
+  inv('in process: "``` comment" does not close the fence; "```   " does',
+    linesOutsideFence('```\na\n``` comment\nb\n```\nc').join('|') === 'c' &&
+    linesOutsideFence('```\na\n```   \nb').join('|') === 'b');
+
+  // THE READER OF THE `prove.js` ORDER, with the same hostile inputs.
+  const FIXED_OK = '- F1 · a\n- F2 · b\n- F3 · c';
+  const ORDER = '`node scripts/prove.js --lane T20 --command "x"`';
+  validateAdv('prove · 2 MB of «prove.js --lane» with no command', FIXED_OK, 1, 'prove.js --lane T1 --commands '.repeat(70000));
+  const r50kP = validateAdv('prove · 50,000 empty «prove — does not apply:»', FIXED_OK, 1, '- prove — does not apply:\n'.repeat(50000));
+  inv('...and its output does not grow with the lines: under 4 KB and ONE single failure',
+    (r50kP.stdout || '').length < 4096 && ((r50kP.stdout || '').match(/the way out of `prove` is badly written/g) || []).length === 1);
+  validateAdv('prove · the order after 30,000 lines of noise', FIXED_OK, 0, '- noise\n'.repeat(30000) + ORDER);
+  validateAdv('prove · 100,000 spaces inside the declaration', FIXED_OK, 0,
+    '- prove —' + ' '.repeat(100000) + 'does not apply:' + ' '.repeat(100000) + 'a reading lane' + ' '.repeat(100000) + 'x');
+  validateAdv('prove · NUL, BOM and bidi in the section', FIXED_OK, 0, '\uFEFF- prove — does not apply: no code\u0000\u202E');
+  validateAdv('prove · empty section', FIXED_OK, 1, '');
+  for (const n of [6000, 200000]) {
+    const sp = ' '.repeat(n), t0 = Date.now();
+    const said = proveDeclaration(['- prove' + sp + '— does not apply:' + sp + 'reason' + sp + 'x', sp + '- prove ' + sp + ':' + sp + 'no' + sp].join('\n'));
+    const orders = [sp + ORDER + sp, 'node' + sp + 'scripts/prove.js' + sp + '--lane' + sp + 'T20' + sp + '--command' + sp + '"x"', '- "' + sp + 'prove.js' + sp].map((l) => proveCommand(l));
+    const ms = Date.now() - t0;
+    inv(`prove in process: ${n} spaces → ${ms} ms (<${LINEAR_CAP_MS}) and reads right (the reason, two orders and a line that is not one)`,
+      ms < LINEAR_CAP_MS && !!said && /reason/.test(said.reason || '') && !!orders[0] && !!orders[1] && orders[2] === null);
+  }
+}
+
+console.log('\nH. THE OUTPUT ARRIVES WHOLE, ON macOS TOO');
+// On macOS what is written to a pipe goes out LATER, and a `process.exit()` right behind throws away whatever is
+// missing. Measured there: 20 out of 20 outputs of 20 KB cut at 8,192 bytes, so a terminal came back from compacting
+// with half its handover sheet and no warning. On Windows the pipe is synchronous and the cut does NOT show, so each
+// case is tested TWICE:
+//   · with the real pipe: on macOS it goes red if somebody puts `process.exit` back;
+//   · with a SIMULATED slow pipe (it writes one turn later): it goes red on ANY system.
+{
+  const DASHBOARD = path.join(path.dirname(HOOK), 'dashboard.js');
+  const EVIDENCE = path.join(path.dirname(HOOK), 'evidence.js');
+  const slow = path.join(root, 'slow-pipe.js');
+  fs.writeFileSync(slow, 'const w = process.stdout.write.bind(process.stdout);\n' +
+    'process.stdout.write = (t, c, f) => { setImmediate(() => w(t, c, f)); return true; };\n');
+  const runWith = (simulated, bin, args, input) => spawnSync(process.execPath,
+    [...(simulated ? ['--require', slow] : []), bin, ...args],
+    { cwd: repo, input, encoding: 'utf8', windowsHide: true, timeout: 30000, maxBuffer: 64 * 1024 * 1024 });
+
+  // A handover sheet of ~13 KB and a ledger of ~250 KB (more than the 64 KB gap of a pipe).
+  const setUp = () => {
+    reactivate();
+    const L = JSON.parse(fs.readFileSync(ledger, 'utf8'));
+    const sheet = path.join(repo, '.orchestrator', 'handovers', 'HANDOVER-h30-20260101-0000.md');
+    fs.mkdirSync(path.dirname(sheet), { recursive: true });
+    fs.writeFileSync(sheet, '# HANDOVER\n\n## 1. MANDATE\n' + ('line áéíóú ' + 'x'.repeat(100) + '\n').repeat(110) +
+      '\n## 9. WARNINGS\n- END-OF-THE-HANDOVER\n');
+    L.sessions = { 'ses-h30': { handover_written: sheet, context_tokens: 100000 } };
+    L.alerts = Array.from({ length: 250 }, (_, i) => ({ at: new Date().toISOString(), gate: 'own_load', mode: 'OBSERVE', text: `alert ${i} ` + 'y'.repeat(900) }));
+    fs.writeFileSync(ledger, JSON.stringify(L));
+  };
+  const compacted = JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact', cwd: repo, session_id: 'ses-h30' });
+  const wholeSheet = (simulated, bin = HOOK) => {
+    setUp();
+    const r = runWith(simulated, bin, [], compacted);
+    let text = ''; try { text = JSON.parse(r.stdout).hookSpecificOutput.additionalContext; } catch { /* cut: it is not JSON */ }
+    return { good: r.status === 0 && Buffer.byteLength(r.stdout) > 8192 && text.includes('END-OF-THE-HANDOVER'), bytes: Buffer.byteLength(r.stdout || '') };
+  };
+  const wholeLedger = (simulated, bin = HOOK) => {
+    setUp();
+    const r = runWith(simulated, bin, ['status', '--json']);
+    let n = 0; try { n = JSON.parse(r.stdout).alerts.length; } catch { /* cut: it is not JSON */ }
+    return { good: r.status === 0 && Buffer.byteLength(r.stdout) > 200000 && n === 250, bytes: Buffer.byteLength(r.stdout || '') };
+  };
+  for (const simulated of [false, true]) {
+    const how = simulated ? 'simulated slow pipe' : 'real pipe';
+    const a = wholeSheet(simulated);
+    inv(`${how}: a handover sheet of more than 8 KB arrives down to its last line (${a.bytes} bytes)`, a.good);
+    const b = wholeLedger(simulated);
+    inv(`${how}: \`status --json\` of more than 200 KB arrives whole and can be read (${b.bytes} bytes)`, b.good);
+    for (const [name, bin] of [['dashboard.js', DASHBOARD], ['evidence.js', EVIDENCE]]) {
+      const r = runWith(simulated, bin, ['--help']);
+      inv(`${how}: the help of ${name} arrives whole`, r.status === 0 && /^usage: node/.test(r.stdout) && r.stdout.length > 500);
+    }
+  }
+
+  // THE OTHER SIDE: if the reader closes early (`status | head -1`), that is not a failure of the program. With
+  // `process.exit` it never showed; removing it and nothing else made it exit with 1 and a dump (measured).
+  const closesEarly = (bin, args) => new Promise((res) => {
+    const h = spawn(process.execPath, [bin, ...args], { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    h.stdout.destroy();
+    let err = ''; h.stderr.on('data', (d) => { err += d; });
+    h.on('close', (code) => res({ code, err }));
+  });
+  setUp();
+  for (const [name, bin, args] of [['status --json', HOOK, ['status', '--json']], ['dashboard.js', DASHBOARD, ['--help']], ['evidence.js', EVIDENCE, ['--help']]]) {
+    const r = await closesEarly(bin, args);
+    inv(`${name}: if the reader closes early, it exits 0 and quiet`, r.code === 0 && r.err === '');
+  }
+
+  // THE MUTANTS: if somebody undoes either half, this has to go red.
+  const TAIL = /process\.on\('uncaughtException', \(\) => \{\}\);\nprocess\.exitCode = code;\n/;
+  inv('(scaffold) the end of the program is the one the mutants know how to break', TAIL.test(source.replace(/\r\n/g, '\n')));
+  const mutate = (name, tail) => {
+    const f = path.join(root, name); fs.writeFileSync(f, source.replace(/\r\n/g, '\n').replace(TAIL, tail)); return f;
+  };
+  const withExit = mutate('mut-exit.js', 'process.exit(code);\n');
+  inv('MUTANT with `process.exit`: the slow pipe loses the sheet and the ledger',
+    !wholeSheet(true, withExit).good && !wholeLedger(true, withExit).good);
+  setUp();
+  const noNet = await closesEarly(mutate('mut-no-net.js', 'process.exitCode = code;\n'), ['status', '--json']);
+  inv('MUTANT without the net for the reader that leaves: it no longer exits 0 and quiet', noNet.code !== 0 || noNet.err !== '');
+}
 
 try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* the OS may hold the .git */ }
 console.log(`\nADVERSARIAL: ${bad === 0 ? 'no case broke the contract' : bad + ' CASE(S) BREAK THE CONTRACT'}`);

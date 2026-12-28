@@ -7,31 +7,27 @@
 
 ![Demo, recorded from the hook's real output: a receipt that claims "done" with no proof is rejected by validate before the orchestrator reads it; the same receipt with its proofs passes](docs/demo.gif)
 
-A [Claude Code](https://claude.com/claude-code) skill that turns one terminal into an
-**orchestrator**: it splits a job into lanes, hands each lane to another terminal or subagent with
-a complete brief, and **checks every claim that comes back before letting it in**. The orchestrator
-never builds. It works for any task, not just software.
+A [Claude Code](https://claude.com/claude-code) skill that turns one terminal into an **orchestrator**: it splits a job
+into lanes, hands each lane to another terminal or subagent with a complete brief, and **checks every claim that comes
+back before letting it in**. The orchestrator never builds. It works for any task, not just software.
 
-**Before / after, in three lines.** Before: three terminals say "done", the orchestrator believes them,
-and the "done" that wasn't travels to `main`. After: each lane hands back a receipt with a proof next to
-each claim, `validate` sends it back if a proof is missing (the rule: it runs before the orchestrator
-reads the prose), a hook warns on the classic failures,
-and only the orchestrator merges, with the owner's recorded permit.
+**Before / after, in three lines.** Before: three terminals say "done", the orchestrator believes them, and the "done"
+that wasn't travels to `main`. After: each lane hands back a receipt with a proof next to each claim, `validate` sends
+it back if a proof is missing (the rule: it runs before the orchestrator reads the prose), a hook warns on the classic
+failures, and only the orchestrator merges, with the owner's recorded permit.
 
-**Why:** with 3+ agents in parallel, the orchestrator is the node with the most inputs and the
-least contact with the truth. If it only routes messages, it amplifies every "done" that wasn't.
-`orq` makes each lane prove its claims (a receipt with evidence), and a hook watches for the classic
-failures: an unverified "0 results", a wait with no deadline, a merge without permission, an
-orchestrator that starts editing code itself.
+**Why:** with 3+ agents in parallel, the orchestrator is the node with the most inputs and the least contact with the
+truth. If it only routes messages, it amplifies every "done" that wasn't. `orq` makes each lane prove its claims (a
+receipt with evidence), and a hook watches for the classic failures: an unverified "0 results", a wait with no deadline,
+a merge without permission, an orchestrator that starts editing code itself.
 
-**Measured, not claimed** ([`docs/MEASURED.md`](docs/MEASURED.md), every number with its source): the
-hook costs an ordinary session, in a repo with no orchestration, **a median of 122–155 ms per event**
-(p90 247–522 ms; starting `node` alone: 84 ms median) and injects nothing; in one real program it turned
-**8,619 events into 230 warnings** (54 unchecked zeros, 20 missing receipts, 2 attempts of the
-orchestrator to edit code…); `validate` rejected 3 briefs before dispatch and sent back 2 lanes'
-receipts; the skill was built with itself (204 commits, 57 merges, every one a lane). What is **not**
-proven: that it is cheaper. The one **uncontrolled** pair of runs with/without the reading gate differed,
-per launched lane, by −70 % in the orchestrator's context and by **−4 % in total tokens**.
+**Measured, not claimed** ([`docs/MEASURED.md`](docs/MEASURED.md), every number with its source): the hook costs an
+ordinary session, in a repo with no orchestration, **a median of 122–155 ms per event** (p90 247–522 ms; starting `node`
+alone: 84 ms median) and injects nothing; in one real program it turned **8,619 events into 230 warnings** (54 unchecked
+zeros, 20 missing receipts, 2 attempts of the orchestrator to edit code…); `validate` rejected 3 briefs before dispatch
+and sent back 2 lanes' receipts; the skill was built with itself (204 commits, 57 merges, every one a lane). What is
+**not** proven: that it is cheaper. The one **uncontrolled** pair of runs with/without the reading gate differed, per
+launched lane, by −70 % in the orchestrator's context and by **−4 % in total tokens**.
 
 ![The orq circuit: the owner invokes the skill; the orchestrator hands briefs to the lanes and verifies the receipts that come back; the hook warns it and watches every lane; only the orchestrator, with permission, merges to the main branch](docs/cover.svg)
 
@@ -67,18 +63,18 @@ same thing without the `orq:` prefix. One or the other, not both — [Installati
 
 ## How the skill thinks
 
-**What an orchestration is.** One Claude terminal — the **orchestrator** — coordinates several
-terminals or agents working at the same time on the same repository. The orchestrator **does not
-build**: it splits the job into chunks, gives them to others, and checks what comes back before
-letting it in ([`docs/CIRCUIT.md`](docs/CIRCUIT.md)). It only touches code if the owner orders it in
-the chat, and that order is registered with `allow-edit` ([`SKILL.md`](SKILL.md), "Your role").
+**What an orchestration is.** One Claude terminal — the **orchestrator** — coordinates several terminals or agents
+working at the same time on the same repository. The orchestrator **does not build**: it splits the job into chunks,
+gives them to others, and checks what comes back before letting it in ([`docs/CIRCUIT.md`](docs/CIRCUIT.md)). It only
+touches code if the owner orders it in the chat, and that order is registered with `allow-edit` ([`SKILL.md`](SKILL.md),
+"Your role").
 
 **What a lane is.** A chunk of the work, with its own files, given to ONE person or agent; they are
 called T1, T2, T3… Its size is measured by the orchestrator, never by the lane:
 - **NORMAL** → done by a **subagent** (a helper that works inside the same terminal, without
   opening a window).
-- **BIG** → goes to a **named terminal** (`T<n>-<topic>`), whose lead works as a
-  mini-orchestrator: it splits its part and hands it out ([`references/mini-orchestrator.md`](references/mini-orchestrator.md)).
+- **BIG** → goes to a **named terminal** (`T<n>-<topic>`), whose lead works as a mini-orchestrator: it splits its part
+  and hands it out ([`references/mini-orchestrator.md`](references/mini-orchestrator.md)).
 
 **A lane's life**, start to finish ([`docs/CIRCUIT.md`](docs/CIRCUIT.md)):
 
@@ -88,10 +84,11 @@ brief ─▶ worktree ─▶ suites ─▶ Codex ─▶ receipt ─▶ validate 
 
 - **Brief:** the paper the lane gets before starting, with everything already decided ([`references/brief-template.md`](references/brief-template.md)).
 - **Worktree:** a separate copy of the repository, only for that lane (a folder with its own branch).
-- **Suites:** the automatic tests that check nothing broke.
-- **Codex:** a second model, from another provider, that reviews the change (subcommand `review`).
-  Optional: it needs [Codex CLI](https://github.com/openai/codex); pick the model with `--model` or
-  the `ORQ_REVIEW_MODEL` environment variable.
+- **Suites:** the automatic tests that check nothing broke. The last run goes through `scripts/prove.js`, which notes the
+  code it exited with and which code it proved: `validate` does not trust a typed "42 OK".
+- **Codex:** a second model, from another provider, that reviews the change (subcommand `review`). Optional: it needs
+  [Codex CLI](https://github.com/openai/codex); pick the model with `--model` or the `ORQ_REVIEW_MODEL` environment
+  variable.
 - **Receipt:** what the lane hands back: each thing it claims, with its proof next to it ([`references/receipt-template.md`](references/receipt-template.md)).
 - **Validate:** the `validate` subcommand mechanically checks that the receipt fits its brief.
 - **Merge:** joining the work into the main branch (`master` if it exists, else `main`). Only the orchestrator does it, with permission; **a lane never merges**.
@@ -104,35 +101,33 @@ brief ─▶ worktree ─▶ suites ─▶ Codex ─▶ receipt ─▶ validate 
 4. **Put a clock on every wait, and watch it:** and on the third round over the same thing, stop and decide.
 5. **What is delivered must be reachable by whoever receives it:** committed, pushed, and openable by them.
 
-**Permissions.** `git commit`, `git push`, PR and `merge` are asked of the owner, unless the owner
-types `/orq-git-permit` (commit, push, PR) or `/orq-merge-permit` (merge, used only by the
-orchestrator). They are given **once per repository and per orchestration**, and **die with it**
-(when it is closed, when it is abandoned for 8 h without events, or when another one starts). An
-agent cannot grant them to itself.
+**Permissions.** `git commit`, `git push`, PR and `merge` are asked of the owner, unless the owner types
+`/orq-git-permit` (commit, push, PR) or `/orq-merge-permit` (merge, used only by the orchestrator). They are given
+**once per repository and per orchestration**, and **die with it** (when it is closed, when it is abandoned for 8 h
+without events, or when another one starts). An agent cannot grant them to itself.
 
-**The hook and the pulse.** The **hook** is the script itself, which Claude Code runs on its own at
-every action (a "hook" is a program attached to a fixed moment: before a tool is used, when a turn
-ends…). It **warns, it does not block**; the only exception is the `orchestrator_builds` brake, which
-does cut when the orchestrator tries to edit code ([`references/control-phase-1-and-2.md`](references/control-phase-1-and-2.md)).
-The **pulse** is an automatic look every 5 minutes (a `Monitor` that runs `pulse`) so that nothing —
-a ready PR, an expired wait — sits there without anyone seeing it.
-**Smaller context windows:** the two heights in `orchestrator.config.json` (`warn_tokens` 500,000,
-`airbag_tokens` 600,000) are absolute token counts, and the `%` the board shows is over a 1,000,000-token
-window, hard-wired today. With a 200k model the warnings never arrive before Claude Code's own
-compaction: set the heights to fit (e.g. 100,000 / 120,000) and they fire where they should, but the `%`
-column keeps reading over the million (known limit, on the list for 1.2.1).
+**The hook and the pulse.** The **hook** is the script itself, which Claude Code runs on its own at every action (a
+"hook" is a program attached to a fixed moment: before a tool is used, when a turn ends…). It **warns, it does not
+block**; the only exception is the `orchestrator_builds` brake, which does cut when the orchestrator tries to edit code
+([`references/control-phase-1-and-2.md`](references/control-phase-1-and-2.md)). The **pulse** is an automatic look every
+5 minutes (a `Monitor` that runs `pulse`) so that nothing — a ready PR, an expired wait — sits there without anyone
+seeing it.
+**Smaller context windows:** `model_window_tokens` in `orchestrator.config.json` sets the model's window (1,000,000 by
+default) and the `%` the board shows is read over it. The two heights (`warn_tokens` 500,000, `airbag_tokens` 600,000)
+are absolute token counts and must fit inside that window. With a 200k model set `model_window_tokens` to 200,000 and
+the heights to fit (e.g. 100,000 / 120,000): the warnings fire before Claude Code's own compaction, and a session at
+110,000 tokens reads 55%.
 
-**The closed batch.** When the owner considers the work finished, they type `/orq-batch-closed`: an
-8-step script that stops if any lane did not bring a receipt, removes the worktrees that are already
-merged and clean, audits, closes the program and stops the pulse. It forces nothing and deletes
-nothing that is not merged.
+**The closed batch.** When the owner considers the work finished, they type `/orq-batch-closed`: an 8-step script that
+stops if any lane did not bring a receipt, removes the worktrees that are already merged and clean, audits, closes the
+program and stops the pulse. It forces nothing and deletes nothing that is not merged.
 
 ## What is in each folder
 
 ```
 SKILL.md · orchestrator.config.json   the core (role, laws, when to open each reference) · heights (500k / 600k) and brakes
 scripts/                              orchestrator-control.js (hook + subcommands), install.js (--check looks only),
-                                      dashboard.js, evidence.js
+                                      prove.js (runs a lane's gate and leaves the trace `validate` compares), dashboard.js, evidence.js
 install/ · references/                the 12 hooks as a reference · brief/receipt templates, dispatch, laws, mini-orchestrator, recon
 agents/ · commands/                   lane-lead, disposable-reader, receipt-verifier · /dashboard, /orq-git-permit,
                                       /orq-merge-permit, /orq-batch-closed, /orq-install (copied to ~/.claude/ on load)
@@ -203,50 +198,57 @@ Run any subcommand without arguments to see its own `usage:` text; the lines abo
 > **Tested on Windows. macOS is supported in the code but NOT TESTED on a real Mac yet** — see
 > "Platforms" below.
 
-**As a plugin (recommended):** inside Claude Code, `/plugin install orq --marketplace EsmehV99-code/orq`
-(or from the shell: `claude plugin marketplace add EsmehV99-code/orq`, then
-`claude plugin install orq@orq`; `claude plugin update orq@orq` brings the next version). The plugin
-is declared in [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json): the 12 hooks go
-with it, nothing is written into your `settings.json`, and Claude Code namespaces what it brings:
-`/orq` (also `/orq:orq`), `/orq:dashboard`, `/orq:orq-git-permit`, `/orq:orq-merge-permit`,
-`/orq:orq-batch-closed`, `/orq:splittasks-windows`, `/orq:splittasks-macos`. The hook accepts both
-spellings. As a plugin the skill copies only `agents/` to `~/.claude/agents/` (a brief names
-`lane-lead` bare); the commands are served by the plugin under their `/orq:` names and nothing else
-is written. Do not ALSO install by hand: that runs every hook twice.
+### What you need
+
+The skill brings everything except these programs. `install.js --check` says which ones are missing; it installs none of
+them, and it only looks at whether they are in the PATH, not at whether they are signed in.
+
+| Program | What the skill uses it for | If it is missing |
+|---|---|---|
+| `node` | runs the 12 hooks and every subcommand | nothing works: no hook runs |
+| `git` | branches, dirty trees, overlap, specs, and the proofs of `prove.js` | it starts, but it cannot measure any of that |
+| `gh` (optional) | the pulse looks at the pull requests with it | "PRs: I COULD NOT CHECK THEM": merges go blind |
+| `codex` (optional) | `review`, the review by another model | `review` says so and launches nothing: there is no review |
+
+**As a plugin (recommended):** inside Claude Code, `/plugin install orq --marketplace EsmehV99-code/orq` (or from the
+shell: `claude plugin marketplace add EsmehV99-code/orq`, then `claude plugin install orq@orq`). To update, first
+`claude plugin marketplace update orq`, then `claude plugin update orq@orq`: without the first one it says you already
+have the latest. It is declared in [`marketplace.json`](.claude-plugin/marketplace.json): the 12 hooks go with it,
+nothing is written into your `settings.json`, and Claude Code namespaces what it brings: `/orq` (also `/orq:orq`),
+`/orq:dashboard`, `/orq:orq-git-permit`, `/orq:orq-merge-permit`, `/orq:orq-batch-closed`, `/orq:splittasks-windows`,
+`/orq:splittasks-macos`. The hook accepts both spellings. As a plugin the skill copies only `agents/` to
+`~/.claude/agents/` (a brief names `lane-lead` bare); the commands are served by the plugin under their `/orq:` names
+and nothing else is written. Do not ALSO install by hand: that runs every hook twice.
 
 **By hand, from scratch:**
 
-1. **Clone** the repository into `~/.claude/skills/orq` (the folder must be called `orq`, like the
-   `name:` in `SKILL.md`). You need `node`.
-2. **Install:** `/orq-install` (your Claude follows `commands/orq-install.md`), or from the terminal
-   `node ~/.claude/skills/orq/scripts/install.js`. **The first time** the command is not yet in
-   `~/.claude/commands/`: use the `node` line, or ask your Claude to follow `commands/orq-install.md`
-   from the skill. The installer puts the 12 hooks into `settings.json` by **merging** (it does not
-   touch what is yours), with a copy `settings.json.bak-orq-<YYYYMMDD-HHMMSS>` before writing;
-   running it twice duplicates nothing; with a broken JSON or no permission **it stops and says so
-   without touching anything**; it copies `agents/` and `commands/`; and it **does not write your
-   autocompact**: if yours differs from the skill's, it tells you why and the line to put.
-   `--config-dir <dir>` (or `CLAUDE_CONFIG_DIR`) changes the configuration folder. If `settings.json`
-   is a symlink, the link stays a link: the installer writes the file it points to, after a backup.
-   **The 12 hooks** are listed, as a reference only, in
-   [`install/hooks-orchestrator.example.json`](install/hooks-orchestrator.example.json) (not something
-   to paste: the installer is what writes them, and the `command` path there is the one of your skill).
-   They cover `PreToolUse`, `PostToolUse` (including the one for `Read|Grep|Glob`), `Stop`,
-   `SubagentStop`, `PreCompact`, `SessionStart` and `UserPromptSubmit`; the last one is what sees the
-   owner's keystroke for `/orq-git-permit` and `/orq-merge-permit` (without it those two commands
-   always answer NOT GRANTED).
+1. **Clone** the repository into `~/.claude/skills/orq` (the folder must be called `orq`, like the `name:` in
+   `SKILL.md`). You need `node`.
+2. **Install:** `/orq-install` (your Claude follows `commands/orq-install.md`), or from the terminal `node
+   ~/.claude/skills/orq/scripts/install.js`. **The first time** the command is not yet in `~/.claude/commands/`: use the
+   `node` line, or ask your Claude to follow `commands/orq-install.md` from the skill. The installer puts the 12 hooks
+   into `settings.json` by **merging** (it does not touch what is yours), with a copy
+   `settings.json.bak-orq-<YYYYMMDD-HHMMSS>` before writing; running it twice duplicates nothing; with a broken JSON or
+   no permission **it stops and says so without touching anything**; it copies `agents/` and `commands/`; and it **does
+   not write your autocompact**: if yours differs from the skill's, it tells you why and the line to put. `--config-dir
+   <dir>` (or `CLAUDE_CONFIG_DIR`) changes the configuration folder. If `settings.json` is a symlink, the link stays a
+   link: the installer writes the file it points to, after a backup. **The 12 hooks** are listed, as a reference only,
+   in [`install/hooks-orchestrator.example.json`](install/hooks-orchestrator.example.json) (not something to paste: the
+   installer is what writes them, and the `command` path there is the one of your skill). They cover `PreToolUse`,
+   `PostToolUse` (including the one for `Read|Grep|Glob`), `Stop`, `SubagentStop`, `PreCompact`, `SessionStart` and
+   `UserPromptSubmit`; the last one is what sees the owner's keystroke for `/orq-git-permit` and `/orq-merge-permit`
+   (without it those two commands always answer NOT GRANTED).
 3. **What is copied by itself:** when the skill loads (`/orq`) and when installing, `agents/` goes to
-   `~/.claude/agents/` and `commands/` to `~/.claude/commands/`, with the mark `# managed-by: orq`.
-   **When installing**, the bundled `/splittasks` skill goes to `~/.claude/skills/splittasks/` too —
-   **the variant of your system**: `skills/splittasks-windows/` on Windows (Windows Terminal +
-   Git Bash), `skills/splittasks-macos/` on macOS (Terminal.app through `osascript`); on any other
-   system it is skipped and says so. Nothing else is copied, and a file of yours without that mark
-   is not overwritten.
+   `~/.claude/agents/` and `commands/` to `~/.claude/commands/`, with the mark `# managed-by: orq`. **When installing**,
+   the bundled `/splittasks` skill goes to `~/.claude/skills/splittasks/` too — **the variant of your system**:
+   `skills/splittasks-windows/` on Windows (Windows Terminal + Git Bash), `skills/splittasks-macos/` on macOS
+   (Terminal.app through `osascript`); on any other system it is skipped and says so. Nothing else is copied, and a file
+   of yours without that mark is not overwritten.
 4. **Check it is right**, in a NEW terminal inside a git repository:
-   - `node ~/.claude/skills/orq/scripts/install.js --check` → writes nothing; says one by one what
-     is there, what is missing and what differs (hook, path, timeout, `type`, agent, command) and the
-     version; exits 0 if all is there, 1 if something is missing, 2 if it could not check. Autocompact
-     shows as a warning with its why and does not change anything: that number is your decision;
+   - `node ~/.claude/skills/orq/scripts/install.js --check` → writes nothing; says one by one what is there, what is
+     missing and what differs (hook, path, timeout, `type`, agent, command, program) and the version; exits 0 if all is
+     there, 1 if something is missing, 2 if it could not check. Autocompact shows as a warning with its why and does not
+     change anything: that number is your decision;
    - type `/orq` → it must print "Orchestration RUNNING" and the count of the skill's commands;
    - type `/dashboard` → the snapshot of the state opens in the browser;
    - `node ~/.claude/skills/orq/scripts/orchestrator-control.js selftest` → the hook's self-test.
@@ -256,42 +258,40 @@ is written. Do not ALSO install by hand: that runs every hook twice.
 If you had a previous copy installed (for example under the folder name `multi-terminal-orchestrator`,
 or from before the skill was renamed `orq`), do this in order:
 
-1. **Remove `~/.claude/commands/orq.md` by hand** — the old bridge command. **It goes FIRST.** The
-   skill never deletes anything that is installed (it only copies and updates what carries its mark),
-   so that file stays there even though the bridge no longer exists in the skill. And an installed
-   `/orq` command can **shadow the `orq` skill** and run the old bridge again, which invokes a skill
-   name that no longer exists. Check before deleting — it should carry the old mark
-   (`# managed-by: multi-terminal-orchestrator` or `# managed-by: orquestador-multi-terminal`):
+1. **Remove `~/.claude/commands/orq.md` by hand** — the old bridge command. **It goes FIRST.** The skill never deletes
+   anything that is installed (it only copies and updates what carries its mark), so that file stays there even though
+   the bridge no longer exists in the skill. And an installed `/orq` command can **shadow the `orq` skill** and run the
+   old bridge again, which invokes a skill name that no longer exists. Check before deleting — it should carry the old
+   mark (`# managed-by: multi-terminal-orchestrator` or `# managed-by: orquestador-multi-terminal`):
    ```
    head -n 4 ~/.claude/commands/orq.md
    rm ~/.claude/commands/orq.md
    ```
 2. **Close the worktrees of lanes already integrated** (`git worktree remove <path>` for each).
-3. **Rename the folder** to `~/.claude/skills/orq` (`mv ~/.claude/skills/multi-terminal-orchestrator ~/.claude/skills/orq`),
-   then run `git worktree repair` from the new folder: surviving worktrees point to the old path.
-4. **Run `/orq-install`** (or the `node …/install.js` line): it moves ALL 12 hook entries to the new
-   path. All of them, not some: half an install on one path and half on another is two versions running
-   at once, and that is invisible.
-5. **Check in a NEW terminal:** type `/orq` and see "Orchestration RUNNING". If that does not show up,
-   nothing above counts.
+3. **Rename the folder** to `~/.claude/skills/orq` (`mv ~/.claude/skills/multi-terminal-orchestrator
+   ~/.claude/skills/orq`), then run `git worktree repair` from the new folder: surviving worktrees point to the old
+   path.
+4. **Run `/orq-install`** (or the `node …/install.js` line): it moves ALL 12 hook entries to the new path. All of them,
+   not some: half an install on one path and half on another is two versions running at once, and that is invisible.
+5. **Check in a NEW terminal:** type `/orq` and see "Orchestration RUNNING". If that does not show up, nothing above
+   counts.
 
-While the transition lasts, the hook still recognizes the old name as a load of the skill and accepts
-the old mark on READ, so the copies already installed can be updated.
+While the transition lasts, the hook still recognizes the old name as a load of the skill and accepts the old mark on
+READ, so the copies already installed can be updated.
 
 ## Plugs outside the folder (the only ones)
 
-- `~/.claude/settings.json`: the hook entries that call `scripts/orchestrator-control.js`. The skill
-  loading does NOT sync them: **`scripts/install.js` puts them** (`/orq-install`), merging and with a
-  backup copy.
+- `~/.claude/settings.json`: the hook entries that call `scripts/orchestrator-control.js`. The skill loading does NOT
+  sync them: **`scripts/install.js` puts them** (`/orq-install`), merging and with a backup copy.
 - `~/.claude/agents/`: managed copy of `agents/` (mark `# managed-by: orq`).
-- `~/.claude/commands/`: managed copy of `commands/` (`dashboard.md`, `orq-git-permit.md`,
-  `orq-merge-permit.md`, `orq-batch-closed.md`, `orq-install.md`), same mark; not as a plugin.
-- `~/.claude/skills/splittasks/`: managed copy of `skills/splittasks-<your system>/`, with the same
-  mark (put there by the installer only, not by the skill load).
+- `~/.claude/commands/`: managed copy of `commands/` (`dashboard.md`, `orq-git-permit.md`, `orq-merge-permit.md`,
+  `orq-batch-closed.md`, `orq-install.md`), same mark; not as a plugin.
+- `~/.claude/skills/splittasks/`: managed copy of `skills/splittasks-<your system>/`, with the same mark (put there by
+  the installer only, not by the skill load).
 
-Everything else lives inside this folder. In the repo being orchestrated, the ledger
-(`orchestrator-state.json`), its log and the Codex reviews (`.git/orchestrator-reviews/`) live in
-`.git/`; handovers, briefs and receipts live in `.orchestrator/` at the repo root.
+Everything else lives inside this folder. In the repo being orchestrated, the ledger (`orchestrator-state.json`), its
+log, the Codex reviews (`.git/orchestrator-reviews/`) and the trace of every gate `prove.js` ran
+(`.git/orchestrator-proofs/`) live in `.git/`; handovers, briefs and receipts live in `.orchestrator/` at the repo root.
 
 **The sync NEVER deletes anything that is installed.** It copies and updates what carries the mark,
 does not touch what does not, and never deletes: an old `~/.claude/commands/orq.md`, or the 3 agents
@@ -307,8 +307,8 @@ after `claude plugin uninstall orq@orq`, stay until the owner (or the orchestrat
 ## Testing
 
 `node tests/<suite>.mjs` for each of `test-structure`, `test-orchestrator-control`,
-`test-orchestrator-control-adversarial`, `test-dashboard`, `test-evidence`, `test-install`. Each suite
-tests the script next to it; `ORQ_HOOK` points it at another copy's `scripts/orchestrator-control.js`.
+`test-orchestrator-control-adversarial`, `test-dashboard`, `test-evidence`, `test-install`. Each suite tests the script
+next to it; `ORQ_HOOK` points it at another copy's `scripts/orchestrator-control.js`.
 
 ## Evidence
 

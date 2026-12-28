@@ -675,18 +675,17 @@ function reviewList(reg) {
 }
 
 /** The alerts the owner has to decide or type themselves: the ones the main
- *  script marks `for_human: true`. NOTE — today the ledger stores its alerts
- *  without that mark (it comes out of `raiseAlert()`, which doesn't copy it),
- *  so on a real ledger this list can come out empty and that's not a
- *  dashboard bug. That's why it also says how many alerts DO exist in the
- *  window, and where to see them. */
+ *  script marks `for_human: true`. `raiseAlert()` stores that mark ONLY when it
+ *  is true, so "none carries it" means "none was for the owner", not "the ledger
+ *  doesn't store it" (that is what the dashboard used to say, and it was false).
+ *  It also says how many alerts there WERE in the window. */
 function alertList(reg, now) {
-  if (!isArray(reg.alerts)) return { hasField: false, list: [], inWindow: 0 };
+  if (!isArray(reg.alerts)) return { hasList: false, list: [], inWindow: 0 };
   const since = now - ALERTS_WINDOW_MS;
   const inWindow = reg.alerts.filter((a) => isObject(a) && Date.parse(a.at || 0) >= since);
   const flagged = inWindow.filter((a) => a.for_human === true);
   return {
-    hasField: reg.alerts.some((a) => isObject(a) && isOwn(a, 'for_human')),
+    hasList: true,
     inWindow: inWindow.length,
     list: flagged.map((a) => ({
       at: typeof a.at === 'string' ? a.at : null,
@@ -1162,9 +1161,8 @@ function renderAlerts(a) {
     body = `<ol class="list">
 ${a.list.map((v) => `    <li><b>${clean(GATE_LABEL[v.gate] || v.gate)}</b> · ${v.at ? clean(formatDateTime(v.at)) : 'no time'}<br>${clean(v.text)}</li>`).join('\n')}
   </ol>`;
-  } else if (!a.hasField) {
-    body = `<p class="no-data">No data: this ledger stores its alerts without the "this is for the owner to decide" marker,
-  so none can show up here. The ${a.inWindow} alerts from the last 24 hours can be seen below, in the log.</p>`;
+  } else if (!a.hasList) {
+    body = '<p class="no-data">No data: this ledger carries no list of alerts.</p>';
   } else {
     body = `<p class="no-data">None in the last 24 hours. (${a.inWindow} alerts total in that window, none to decide.)</p>`;
   }
@@ -1398,7 +1396,12 @@ function main(argv) {
 
 if (require.main === module) {
   const code = main(process.argv.slice(2));
-  if (code !== null) process.exit(code);
+  // No `process.exit()`: on macOS it cut the output through a pipe (the why of both lines, at the end of
+  // orchestrator-control.js). With `--watch` (null) nothing is touched.
+  if (code !== null) {
+    process.on('uncaughtException', () => {});
+    process.exitCode = code;
+  }
 }
 
 module.exports = { buildModel, renderPage, renderNoLedger, laneList, waitList, gateList,

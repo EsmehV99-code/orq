@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="960" viewBox="0 0 1200 960" role="img" aria-labelledby="t d">
   <title id="t">orq: the orchestration circuit</title>
-  <desc id="d">The owner invokes the skill and decides. The orchestrator does not build: it dispatches briefs to three lanes, each in its own worktree, and verifies the receipts that come up. The hook watches every lane and warns the orchestrator. Only the orchestrator, with a permit, merges to master. Below, the life of a lane in five steps: brief, builds, 4 suites, Codex review, receipt.</desc>
+  <desc id="d">The owner invokes the skill and decides. The orchestrator does not build: it dispatches briefs to three lanes, each in its own worktree, and verifies the receipts that come up. The hook watches every lane and warns the orchestrator. Only the orchestrator, with a permit, merges to master. Below, the life of a lane in five steps: brief, builds, 6 suites, Codex review, receipt.</desc>
 
   <style>
     .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
@@ -330,7 +330,7 @@
     <path d="M514 851.5H686" stroke="#22D3EE" stroke-width="2" stroke-linecap="round"/>
     <circle cx="528" cy="880" r="14" fill="#22D3EE" fill-opacity="0.16" stroke="#22D3EE" stroke-width="1.5"/>
     <text x="528" y="885.5" text-anchor="middle" class="sans" font-size="15" font-weight="700" fill="#22D3EE">3</text>
-    <text x="552" y="886" class="sans t1">4 suites</text>
+    <text x="552" y="886" class="sans t1">6 suites</text>
 
     <rect x="720" y="850" width="200" height="60" rx="14" fill="url(#surf)" stroke="#64748B" stroke-opacity="0.65" stroke-width="1.5"/>
     <rect x="721.5" y="851.5" width="197" height="57" rx="13" fill="none" stroke="url(#bevel)" stroke-width="1"/>

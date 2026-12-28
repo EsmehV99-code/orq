@@ -1,6 +1,6 @@
 ---
 name: orq
-version: 1.2.0
+version: 1.3.0
 description: Turns THIS terminal into the ORCHESTRATOR of several terminals/agents working in parallel on the same repository — and it keeps being that for the rest of the session. Use it when there are (or are about to be) 2 or more terminals, agents or people working at the same time and someone has to take the helm; when someone says "orchestrate", "split the work", "coordinate the terminals", "give me the merge order", "pick up this work someone else left", "I'm about to open several terminals", "split this up"; or when you are receiving reports from other agents and have to decide what is true and what comes next. It does three things: (1) it fixes the role — this terminal does NOT build (unless the owner orders it in the chat, recorded with `allow-edit`), it verifies and dispatches; (2) it runs a RECON of the environment before dispatching anything — which skills, tools, verification recipes, gates and CI triggers exist in THIS project; (3) it writes the briefs with all of that ALREADY RESOLVED inside, so every terminal goes straight to work without discovering it on its own. Its core is DO NOT PROPAGATE LIES: the orchestrator is the node with the most inputs and the least contact with the truth, so it is the one that amplifies error the most if it limits itself to routing. It does NOT replace code review or each lane's own verification — it governs them.
 ---
 
@@ -152,7 +152,8 @@ description: Turns THIS terminal into the ORCHESTRATOR of several terminals/agen
 | Part | Where | What it is |
 |---|---|---|
 | The program | `scripts/orchestrator-control.js` | the hook Claude Code runs on every action, and the subcommands (`start`, `pulse`, `validate`, `review`, `rule`, `agents`, `baseline`…) |
-| The thresholds and the brakes | `orchestrator.config.json` | warning at 500k, airbag at 600k, 3 compactions per brief, `orchestrator_builds` brake, `own_reading_lines` (400 lines read per turn) and `injected_handover_kb` (16 KB of handover when coming back from compacting) |
+| The proof nobody types | `scripts/prove.js` | runs a lane's final gate and notes in `<repo>/.git/orchestrator-proofs/` the code it exited with and which code was proved. The brief orders it, the lane lead runs it last, `validate` compares it with what is handed over, and the receipt verifier opens its output |
+| The thresholds and the brakes | `orchestrator.config.json` | warning at 500k, airbag at 600k, `model_window_tokens` (the model's window, 1,000,000 by default), 3 compactions per brief, `orchestrator_builds` brake, `own_reading_lines` (400 lines read per turn) and `injected_handover_kb` (16 KB of handover when coming back from compacting) |
 | The three agents | `agents/` | lane-lead (Opus), disposable-reader (Haiku, read-only), receipt-verifier (Sonnet, no editing). Loading the skill copies them to `~/.claude/agents/` with the `managed-by` mark; one of your own agents with the same name is left untouched |
 | The state | `<orchestrated repo>/.git/orchestrator-state.json` (+ log, reviews) and `.orchestrator/handovers/` | what the hook knows: program, lanes, waits, compactions, receipts |
 | The `/dashboard` command | `commands/dashboard.md` | `/orq` **IS this skill** (its `name:`), not a command that calls something else: you type `/orq` and the hook starts. `/dashboard` opens a SNAPSHOT of this terminal's state (`scripts/dashboard.js`) only when the owner types it |

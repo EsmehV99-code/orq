@@ -65,7 +65,9 @@ under Git Bash), nothing relative.)
    with the id from step 1. **If it exits with a code other than 0 or prints `NOT CLOSED`, STOP: tell the
    owner with that line and do NOT do step 7** (the pulse stays alive as long as the program does). Only if the
    owner answers to close anyway, repeat with `--even-if-left-open` and tell them what it lists. If it closes,
-   read what it returns: every open wait, unchecked zero or undocumented rule gets told to the owner.
+   read what it returns: every open wait, unchecked zero or undocumented rule gets told to the owner. And if the
+   gate on trial warned during the batch (`references/control-phase-1-and-2.md`, "The gate on trial"), open those
+   warnings in `.git/orchestrator-state.log` and tell them how many were right and how many were not.
 7. **Stop what is alive.** Stop the pulse (the 5-min `Monitor`) with `TaskStop` and any other background
    process of yours. If Docker was used in the batch: `docker stop <the batch's containers>` and then quit
    Docker Desktop so its virtual machine gives the memory back (on macOS: `osascript -e 'quit app "Docker"'`;

@@ -41,7 +41,9 @@
  *   3. autocompact: it does NOT write it. If `autoCompactWindow` does not match
  *      `airbag_tokens` of orchestrator.config.json, it says so with the why and the
  *      line the person can put in themselves ("the skill warns, it does not write").
- *   4. A 5-line summary for the person.
+ *   4. what the skill uses and does NOT bring (`PROGRAMS`): it does not install it; it says what is
+ *      missing. `--check` counts as missing only what the skill cannot work without.
+ *   5. A 5-line summary for the person.
  *
  * EXIT CODES
  *   install:   0 installed (there may be warnings) · 1 could not (cause on screen) ·
@@ -92,6 +94,16 @@ const PLUGS = [
   { event: 'PreCompact', matcher: null, timeout: 15 },
   { event: 'SessionStart', matcher: 'compact', timeout: 15 },
   { event: 'UserPromptSubmit', matcher: null, timeout: 10 },
+];
+
+// WHAT THE SKILL USES AND DOES NOT BRING — single source of truth: README.md explains it in "What you
+// need" and tests/test-structure.mjs demands the same names there. `needed: false` = the skill works
+// without it and only loses what `use` says.
+const PROGRAMS = [
+  { name: 'node', needed: true, use: 'it runs the 12 plugs and every subcommand' },
+  { name: 'git', needed: true, use: 'it measures branches, dirty trees, overlap and specs' },
+  { name: 'gh', needed: false, use: 'the pulse looks at the PRs with it; without it, merges go blind' },
+  { name: 'codex', needed: false, use: 'it is what `review` launches: the review by another model' },
 ];
 
 const plugName = (e) => `${e.event} ${e.matcher === null ? '-' : e.matcher}`;
@@ -363,6 +375,12 @@ function pieceState(mod, sub, n, target) {
   return { st: 'DIFFERENT', txt: 'it is an old version of the skill\'s (`install.js` updates it)' };
 }
 
+/** The programs of `PROGRAMS` that are not here, looked for the SAME way the skill does (`binInPath`: only absolute
+ *  folders of the PATH). */
+function missingPrograms(mod) {
+  return PROGRAMS.filter((p) => !mod.binInPath(process.platform === 'win32' ? [`${p.name}.exe`, `${p.name}.cmd`] : [p.name]));
+}
+
 /* ---------------------------------------------------------------------- --check */
 
 function check(dir) {
@@ -419,6 +437,12 @@ function check(dir) {
     for (const b of bundledStates(mod, dir)) {
       if (b.st === 'SKIPPED') out.push(`${'SKIPPED'.padEnd(9)} ${b.txt}`);
       else line(b.st, b.txt);
+    }
+    const absent = missingPrograms(mod);
+    for (const p of PROGRAMS) {
+      if (!absent.includes(p)) line('OK', `program ${p.name}`);
+      else if (p.needed) line('MISSING', `program ${p.name}: it is not in the PATH, and ${p.use}. Install it by hand: the skill does not bring it`);
+      else out.push(`${'WARNING'.padEnd(9)} program ${p.name}: it is not in the PATH. Optional: ${p.use}`);
     }
     // The autocompact WARNS, it does not count as "missing": the number is each
     // person's decision ("put the number you prefer", the owner, issue #8).
@@ -590,9 +614,15 @@ function install(dir) {
   // 3) autocompact — WARNS, does not write.
   const a = autocompactState(mod, s);
   out.push(`autocompact: ${a.text}`);
+
+  // 4) the programs it uses and does not bring: it says which one is missing, it does not install it.
+  for (const p of mod ? missingPrograms(mod) : []) {
+    if (p.needed) gaps.push(`program ${p.name} is not in the PATH, and ${p.use}: install it by hand`);
+    else out.push(`program ${p.name}: it is not in the PATH. Optional: ${p.use}`);
+  }
   if (a.state === 'no-config') gaps.push('I could not compare your autocompact: the skill\'s orchestrator.config.json is missing or unreadable (run --check)');
 
-  // 4) summary for the person: 5 lines.
+  // 5) summary for the person: 5 lines.
   const type = a.state === 'different'
     ? `if you want the skill's autocompact, put the line "autoCompactWindow": ${a.airbag} in settings.json yourself (the skill does not touch it); nothing else.`
     : 'nothing else.';

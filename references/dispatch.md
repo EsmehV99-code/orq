@@ -30,6 +30,10 @@ For each lane decide, and write it down:
 | **Specs affected** | the ones from the STEP 1.8 map that its file list touches, with the owner's authorization already resolved (`no change: <reason>` when it applies) |
 | **Lane size** | NORMAL or **BIG** — **you measure it**, and if it is BIG the brief orders loading `references/mini-orchestrator.md` (see below) |
 
+*If the repo has migrations, the brief orders verifying the `down` of each new migration before the
+first push and repeating the affected suites after fixing a test or a migration, not only the one that
+failed.*
+
 ### Before dispatching, check the load board
 
 **A terminal that is nearly full is not a free terminal.** It accepts the brief, starts it, gets
@@ -44,7 +48,7 @@ Out comes one row per session with its **real context** (read from its transcrip
 its percentage, where it is working, and when it was last seen; sorted from fullest to emptiest.
 
 **One single percentage, and it is the one Claude Code shows** *(owner's rule, 2026-09-15)*: the
-model's window is **1,000,000 tokens = 100%**. A session at 403,353 tokens reads **40%**, period.
+model's window is **1,000,000 tokens = 100%** (the default `model_window_tokens`). A session at 403,353 tokens reads **40%**, period.
 **Your load ceiling** is the **half-height mark** (`warn_tokens` in `orchestrator.config.json`) laid
 over that million: today 500,000, i.e. **50%** — not the airbag (`airbag_tokens` = your own
 `autoCompactWindow`, today 600,000 = 60%, which is only the safety net that compacts if nobody obeyed
@@ -441,6 +445,10 @@ node ~/.claude/skills/orq/scripts/orchestrator-control.js validate \
 A receipt that does not mechanically match its brief **goes back unread**.
 
 **Before dispatching, re-read your own brief against STEP 4.3.** That is where most mistakes happen.
+
+**Before asking the owner for `/orq-git-permit` or `/orq-merge-permit`, check whether they already gave it:** run `node
+scripts/orchestrator-control.js status` and read its permit lines; if it is in force, it is not asked for
+*(measured failure: the owner was asked twice)*.
 
 **When dispatching to another terminal, subscribe to its idle event** (owner's rule, 2026-09-15): the
 `SendMessage` that delivers the brief carries `notify_when_idle: true`, and you repeat that on EVERY

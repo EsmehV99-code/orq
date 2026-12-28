@@ -90,7 +90,7 @@
       <h2 class="sr">level 0 · the whole circuit</h2>
       <svg viewBox="0 0 1200 960" role="group" aria-labelledby="t" aria-describedby="d">
   <title id="t">orq: the orchestration circuit</title>
-  <desc id="d">The owner invokes the skill and decides. The orchestrator does not build: it dispatches briefs to three lanes, each in its own worktree, and verifies the receipts that come up. The hook watches every lane and warns the orchestrator. Only the orchestrator, with a permit, merges to master. Below, the life of a lane in five steps: brief, builds, 4 suites, Codex review, receipt.</desc>
+  <desc id="d">The owner invokes the skill and decides. The orchestrator does not build: it dispatches briefs to three lanes, each in its own worktree, and verifies the receipts that come up. The hook watches every lane and warns the orchestrator. Only the orchestrator, with a permit, merges to master. Below, the life of a lane in five steps: brief, builds, 6 suites, Codex review, receipt.</desc>
 
   <style>
     .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
@@ -421,7 +421,7 @@
     <path d="M514 851.5H686" stroke="#22D3EE" stroke-width="2" stroke-linecap="round"/>
     <circle cx="528" cy="880" r="14" fill="#22D3EE" fill-opacity="0.16" stroke="#22D3EE" stroke-width="1.5"/>
     <text x="528" y="885.5" text-anchor="middle" class="sans" font-size="15" font-weight="700" fill="#22D3EE">3</text>
-    <text x="552" y="886" class="sans t1">4 suites</text>
+    <text x="552" y="886" class="sans t1">6 suites</text>
 
     <rect x="720" y="850" width="200" height="60" rx="14" fill="url(#surf)" stroke="#64748B" stroke-opacity="0.65" stroke-width="1.5"/>
     <rect x="721.5" y="851.5" width="197" height="57" rx="13" fill="none" stroke="url(#bevel)" stroke-width="1"/>
@@ -523,14 +523,14 @@ var VISTAS = {
         { tag: 'UserPromptSubmit', txt: 'notes the owner\'s permits' }
       ] },
       { rotulo: '↓ what it does with that', tipo: 'rejilla', cajas: [
-        { tag: '20 gates', txt: 'warn whoever it concerns' },
+        { tag: '23 gates', txt: 'warn whoever it concerns' },
         { tag: 'pulse', txt: 'every 5 min: PRs, waits, orphans' },
         { tag: '.orchestrator/handovers/', txt: 'handovers when compacting' }
       ] }
     ],
     nota: [
       'Plugs: <code>~/.claude/settings.json</code> (read-only) — PreToolUse <code>Skill|Agent|Task|TaskCreate|TaskUpdate</code>, <code>Write|Edit</code>, <code>Bash|PowerShell</code>; PostToolUse <code>Bash|PowerShell</code>, <code>Write|Edit</code>, <code>Agent|Task</code>, <code>Read|Grep|Glob</code>; SessionStart with matcher <code>compact</code>.',
-      'Gates (<code>references/control-phase-1-and-2.md</code>): <code>third_round</code> · <code>delivery_published</code> · <code>task_identity</code> · <code>receipt_missing</code> · <code>zero_unchecked</code> · <code>person_identity</code> · <code>overlap_stale</code> · <code>wait_expired</code> · <code>pr_state</code> · <code>orchestrator_builds</code> · <code>spec_stale</code> · <code>terminal_load</code> · <code>own_load</code> · <code>lane_handoff</code> · <code>silent_stop</code> · <code>unaccredited_delegation</code> · <code>repeated_red</code> · <code>git_permit</code> · <code>rule_without_doc</code> · <code>own_reading</code>.',
+      'Gates (<code>references/control-phase-1-and-2.md</code>): <code>third_round</code> · <code>delivery_published</code> · <code>task_identity</code> · <code>receipt_missing</code> · <code>zero_unchecked</code> · <code>person_identity</code> · <code>overlap_stale</code> · <code>wait_expired</code> · <code>pr_state</code> · <code>orchestrator_builds</code> · <code>spec_stale</code> · <code>terminal_load</code> · <code>own_load</code> · <code>lane_handoff</code> · <code>silent_stop</code> · <code>unaccredited_delegation</code> · <code>repeated_red</code> · <code>git_permit</code> · <code>rule_without_doc</code> · <code>own_reading</code> · <code>shared_stash</code> · <code>global_resource</code> · <code>v_without_tool</code>.',
       'The <code>pulse</code> is called by the Monitor every 5 minutes: merged or closed PRs, expired waits and orphan processes. It stays quiet if there is nothing.'
     ]
   },
@@ -590,7 +590,7 @@ function carrilNormal(n) {
         { tag: '.orchestrator/briefs/', txt: 'its written brief', c: 'var(--p1)' },
         { tag: 'worktree', txt: 'its own, its own branch', c: 'var(--p2)' },
         { tag: 'builds', txt: 'and delegates to sonnet/haiku', c: 'var(--p2)' },
-        { tag: '4 suites', txt: 'structure, hook, adversarial, dashboard', c: 'var(--p3)' },
+        { tag: '6 suites', txt: 'run by prove.js, which notes the exit code', c: 'var(--p3)' },
         { tag: 'Codex Sol', txt: 'r1 wide + r2 directed', c: 'var(--p4)' },
         { tag: '.orchestrator/receipts/', txt: 'one receipt, only one', c: 'var(--p5)' }
       ] },
@@ -602,7 +602,7 @@ function carrilNormal(n) {
     ],
     nota: [
       'The skill\'s agents (<code>agents/</code>): <code>lane-lead</code> builds the lane, <code>disposable-reader</code> reads the long stuff, <code>receipt-verifier</code> checks the receipt.',
-      'The 4 suites are those of <code>tests/</code>. The lane does not do the merge: see <b>master</b>.'
+      'The 6 suites are those of <code>tests/</code>: structure, hook, adversarial, dashboard, evidence and install. The last run goes through <code>scripts/prove.js</code>, and <code>validate</code> compares it with the code. The lane does not do the merge: see <b>master</b>.'
     ],
     enlace: { a: 't3', txt: 'see a BIG lane from the inside →' }
   };

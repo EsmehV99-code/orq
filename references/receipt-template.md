@@ -113,12 +113,15 @@ node ~/.claude/skills/orq/scripts/orchestrator-control.js validate \
 5. Deletions match the brief's additive rule (more than 50 deleted lines requires declaring it in
    CONSTRAINTS AND DEVIATIONS).
 
+6. If the brief orders the gate to be run with `prove.js`: there is a trace, it is from the lane's folder, it exited with 0
+   and the code handed over is the one that was proved. The `PROOF:` line says which command ran and where its output is.
+
 Then human:
 
-6. Open the evidence — the receipt is [D] until you do.
-7. Sample the claims per SKILL.md's law 2 (LIGHT toll: 2 at random; FULL toll: all of them).
-8. Judge each deviation: acceptable, or redo.
-9. Route the open questions; nothing in them is decided by silence.
+7. Open the evidence — the receipt is [D] until you do. The gate's output is at the path of `PROOF:`.
+8. Sample the claims per SKILL.md's law 2 (LIGHT toll: 2 at random; FULL toll: all of them).
+9. Judge each deviation: acceptable, or redo.
+10. Route the open questions; nothing in them is decided by silence.
 
 > **Adaptation made when porting this piece (issue #1, 2026-09-08):** the origin (a collaborator's branch, in the source repo)
 > also checked that every file in FILES CHANGED belonged to the lane's exclusive list, against a

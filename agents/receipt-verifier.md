@@ -30,7 +30,9 @@ so; don't look for a similar receipt or guess which one it was.
      **backtick right up against it**, at most 40 characters of prose before it), or does it say
      ` — NOT MET`?
    - **open the proof**: if it's a `path:line`, open it and compare what it says with what the
-     receipt claims; if it's a read-only command, **run it yourself** and compare the numbers.
+     receipt claims; if it's a read-only command, **run it yourself** and compare the numbers. If the
+     brief orders the gate to be run with `prove.js`, don't repeat it: open the output it left
+     (`<common .git>/orchestrator-proofs/T<n>.json` says which one) and compare ITS numbers.
    - if the item is "dirty tree with no commit" and the worktree has a commit whose message
      starts with `WIP T<n>`, the orchestrator made it when integrating (step 2 of the protocol),
      after the DONE: it does not count against the lane. Check that the diff of that commit

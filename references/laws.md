@@ -197,6 +197,10 @@ threshold.
 > *"Has that terminal made progress?"* is not answered by looking at the remote: what is not
 > published is not there, and "there is nothing" reads exactly like "they did nothing".
 
+> **Nor is the origin of a PR that no lane claims deduced.** It is noted "origin:
+> bot/unknown" from the first pulse in which it appears; it is never attributed to a lane by the name
+> of the branch nor by the author.
+
 ## 4.6 When you get corrected
 
 The rush to produce the good version comes from **the same place as the bad one**: from reasoning,

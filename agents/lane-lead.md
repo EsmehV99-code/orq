@@ -106,6 +106,8 @@ a "no".
   names. An exit code read behind a `|` is the `head`'s, not the command's: send output to a file
   and read the exit code separately. And if a `node` process dies with 127, retry before
   believing the red.
+  If your brief orders the gate to be run with **`prove.js`**, it is the LAST thing you run, with the code
+  already as you hand it over: `validate` compares it, and if you touch code afterwards it has to be repeated.
 - **A red is not yours until you check it.** Before touching code because of a failing test:
   look at **which copy ran** (your worktree or the installed one?) and compare it with a run
   **without your change** in an isolated copy; the failures that were already in your brief's
@@ -114,6 +116,12 @@ a "no".
   And run the suite **once in your freshly born worktree, before your first change**: what only
   passes in a new tree (line endings, installed copies) is not in `master`'s baseline. *(Owner,
   2026-09-21: three lanes chased environment reds for half an hour.)*
+- **Playwright browser: visible while it works, CLOSED when you finish.** The window is visible on
+  purpose (the owner watches it and corrects), but as soon as you are done with it —you or a subagent of
+  yours— you call `mcp__playwright__browser_close` BEFORE your report. When delegating something with a
+  browser, this order goes written in the subagent's brief, and when you get its report you check that it
+  closed it; if not, you close it yourself. *(Measured failure: a window left open after
+  a job, and an approval nobody recognised showed up.)*
 - **When you finish, clean up your own mess:** delete the temp files you created (test scripts,
   stubs, outputs, one-shot fixtures; a MEASUREMENT's is not temporary and stays). FILES CHANGED
   lists ONLY what stays. The orchestrator doesn't clean up after you: a receipt with trash in it

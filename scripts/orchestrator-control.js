@@ -114,6 +114,7 @@ const GATES = {
   rule_without_doc:  'OBSERVE', // two rules the owner decided in the chat only lived in the orchestrator's memory (09-22)
   own_reading:       'OBSERVE', // 230k tokens: the orchestrator read memories, issues and briefs itself instead of sending the reader (the owner, 09-22)
   shared_stash:      'OBSERVE', // `git stash` with several worktrees: refs/stash belongs to ALL of them and another lane can apply or delete it (issue #16 point 1, 09-28)
+  global_resource:   'OBSERVE', // a lane shuts down Docker/WSL for the WHOLE machine (`wsl --shutdown`, `docker compose down`…) and not only its own (09-28)
   v_without_tool:    'OBSERVE', // the orchestrator closed a turn claiming [V] without opening anything in it: that is [D], somebody else said it (issue #16 point 5, rule Rbbbc05, 10-08)
 };
 
@@ -167,7 +168,10 @@ const SESSIONS_MAX     = 50;
 // 100 %. The hook does NOT divide by `autoCompactWindow`. Measured that day:
 // session 7c0b226b had 403,353 tokens and the board has to say 40 %, not 73 %.
 // "550k is 55% of 1million which is 100%, don't tangle me up with another percentage".
-const MODEL_WINDOW     = 1000000;
+// Since 1.3.0 the window is CONFIGURABLE: `model_window_tokens` in
+// orchestrator.config.json (see `modelWindow()`). This million stays the DEFAULT,
+// so the owner's rule above is still what happens when nobody sets the key.
+const DEFAULT_MODEL_WINDOW = 1000000;
 // And the ceiling for "loaded terminal" is the HALF HEIGHT (`warn_tokens` in
 // orchestrator.config.json), expressed over that million: 500,000 → 0.50 → 50 %.
 // The airbag (`airbag_tokens` = autoCompactWindow, 600,000 → 60 % since the
@@ -346,11 +350,16 @@ function git(args, cwd, options) {
   try {
     const out = execFileSync(bin, args, {
       cwd: cwd || process.cwd(),
-      timeout: unbounded ? GIT_TIMEOUT : Math.max(300, Math.min(GIT_TIMEOUT, DEADLINE - Date.now())),
+      timeout: unbounded ? (options.limit || GIT_TIMEOUT) : Math.max(300, Math.min(GIT_TIMEOUT, DEADLINE - Date.now())),
       encoding: 'utf8',
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
-      maxBuffer: 4 * 1024 * 1024,
+      // `limit`, `input` and `maxBuffer`: for `folderContents`, which hands git a list of paths and gets back one
+      // line per file of the repo.
+      stdio: [options && options.input !== undefined ? 'pipe' : 'ignore', 'pipe', 'ignore'],
+      input: options ? options.input : undefined,
+      maxBuffer: (options && options.maxBuffer) || 4 * 1024 * 1024,
+      // A `git status` cut by the time limit left `index.lock` behind, and the person's next `git add` failed.
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
     });
     // `noTrim`: for outputs with fixed positions (`status --porcelain -z`), where
     // trim() ate the leading space of the first record and shifted the name
@@ -1333,8 +1342,7 @@ function noteReceipt(L, abs, input, cwd) {
   const cwdGit = gitCommonDir(cwdUsable(cwd));
   if (receiptGit === null || cwdGit === null || !sameFolder(receiptGit, cwdGit)) return false;
   const sid = (input && typeof input.session_id === 'string' && input.session_id.trim()) ? input.session_id.trim() : null;
-  const keyOf = (p) => (CASE_INSENSITIVE_FS ? p.toLowerCase() : p);
-  L.receipts_written = receiptsWritten(L).filter((r) => keyOf(r.path) !== keyOf(abs));
+  L.receipts_written = receiptsWritten(L).filter((r) => !sameAbsPath(r.path, abs));
   L.receipts_written.push({ lane: m[1].toUpperCase(), path: abs, session: sid, at: iso() });
   while (L.receipts_written.length > RECEIPTS_WRITTEN_MAX) L.receipts_written.shift();
   return true;
@@ -1858,7 +1866,9 @@ function fileInScope(scope, abs) {
   if (!scope || !Array.isArray(scope.patterns) || !scope.patterns.length) return false;
   if (!scope.root || typeof abs !== 'string' || !abs) return false;
   let rel;
-  try { rel = path.relative(scope.root, path.resolve(abs)); } catch (_) { return false; }
+  // By REAL path: the brief names the folder as the orchestrator wrote it, and the agent may work through a link or
+  // a short name of that same folder.
+  try { rel = path.relative(keyOfPath(scope.root), keyOfPath(abs)); } catch (_) { return false; }
   if (!rel || rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) return false;
   const r = normalizeRelPath(rel);
   if (!r) return false;
@@ -2759,6 +2769,50 @@ function segmentTokens(seg) {
   return out;
 }
 
+/** `server/owner/repo` in lowercase, or `null` if it cannot be understood. It takes whatever `gh -R` accepts and
+ *  whatever git keeps in `origin`: `owner/repo` —only if the default server is given—, `github.com/owner/repo` and
+ *  the whole address over https or ssh, with `.git` or without it. */
+function canonicalRepo(text, defaultServer) {
+  const m = /^(?:(?:https?|ssh|git):\/\/)?(?:[^@/\s]+@)?(?:([a-z0-9.-]+)(?::\d+)?[/:])?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/
+    .exec(String(text).trim().toLowerCase());
+  const server = m && (m[1] || defaultServer);
+  return server ? `${server.replace(/^(?:www|ssh)\./, '')}/${m[2]}/${m[3]}` : null;
+}
+
+/** The repository this one's `origin` points to, or `null`. It is read from its `config`, without launching git:
+ *  `checkGit` runs on every console command. */
+function originRepo(cwd) {
+  let config = '';
+  try { config = fs.readFileSync(path.join(gitCommonDir(cwdUsable(cwd)), 'config'), 'utf8'); } catch (_) { return null; }
+  const section = /^[ \t]*\[remote "origin"\]([^[]*)/m.exec(config);
+  const url = section && /^[ \t]*url[ \t]*=[ \t]*"?([^"\s]+)/m.exec(section[1]);
+  return url ? canonicalRepo(url[1]) : null;
+}
+
+// The options of each command (`gh pr create --help` and `gh pr merge --help`, gh 2.89). `repo`: after the short ones
+// that take NO value, the `R` is still the option (`-dR other/repo`); in `-tRelease` it is not, it is the title.
+// `withValue`: whatever comes next belongs to it, even if it starts with `-R` (`--title -Ready`).
+const GH_OPTIONS = {
+  create: { repo: /^-[defw]*R(=?)(.*)$/, withValue: /^(?:-[defw]*[aBbFHlmprTt]|--(?:assignee|base|body|body-file|head|label|milestone|project|recover|reviewer|template|title))$/ },
+  merge: { repo: /^-[dmrs]*R(=?)(.*)$/, withValue: /^(?:-[dmrs]*[AbFt]|--(?:author-email|body|body-file|match-head-commit|subject))$/ },
+};
+
+/** What `-R`/`--repo` names in `gh pr create|merge`, exactly as it was written, or `null` if it is not there. Forms:
+ *  `-R x`, `-Rx`, `-R=x`, `--repo x` and `--repo=x`; if it comes more than once the last one counts, as it does for `gh`.
+ *  It does NOT look at the other two ways of going to another repository: `GH_REPO=x gh pr …` and `gh pr merge <address>`. */
+function repoNamedByGh(args, sub) {
+  const its = GH_OPTIONS[sub];
+  let repo = null;
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i]);
+    if (its.withValue.test(a)) { i++; continue; }
+    const m = its.repo.exec(a) || /^--repo(=)(.*)$/.exec(a);
+    if (m && (m[1] || m[2])) repo = m[2];
+    else if ((m || a === '--repo') && args[i + 1] !== undefined) repo = String(args[++i]);
+  }
+  return repo;
+}
+
 /** The git/gh operations that are in a command. A list, it can come back empty. */
 function gitOperations(cmd) {
   const ops = [];
@@ -2819,9 +2873,8 @@ function gitOperations(cmd) {
       // the subcommand be the first two arguments let both through
       // WITHOUT any alert. (Codex, T5 security round, HIGH.)
       // `-R other/repo` is the GitHub version of `git -C`: it points to a
-      // repository that is not this one, and the permit is per repository.
-      const foreign = args.some((a, i) => (a === '-R' || a === '--repo') && args[i + 1] !== undefined) ||
-        args.some((a) => /^--repo=/.test(String(a)));
+      // repository that may not be this one, and the permit is per repository. What
+      // it names is kept (`repo`); whether it is this one, `checkGit` decides.
       // The words left after removing the options and THEIR values.
       const words = [];
       for (let i = 0; i < args.length; i++) {
@@ -2833,8 +2886,8 @@ function gitOperations(cmd) {
       const iPr = words.indexOf('pr');
       if (iPr >= 0) {
         const sub = words[iPr + 1] || '';
-        if (sub === 'create') ops.push({ op: 'gh pr create', group: 'git', args, seg, foreign });
-        else if (sub === 'merge') ops.push({ op: 'gh pr merge', group: 'merge', args, seg, foreign });
+        if (sub === 'create') ops.push({ op: 'gh pr create', group: 'git', args, seg, repo: repoNamedByGh(args, sub) });
+        else if (sub === 'merge') ops.push({ op: 'gh pr merge', group: 'merge', args, seg, repo: repoNamedByGh(args, sub) });
       }
     }
   }
@@ -2905,6 +2958,7 @@ function checkGit(L, p, cwd, cmd, session, input) {
   const ledgerFile = ledgerPath(cwd);
   const fromSubagent = isFromSubagent(input || {});
   const isOwner = isOwnerInPerson(L, input || {});
+  const thisRepo = ops.some((o) => typeof o.repo === 'string') ? originRepo(cwd) : null;
   for (const o of ops) {
     if (o.group === 'stash') continue;   // T55: `checkStash` looks at it, not the git permit
     // ON WHICH REPOSITORY does this operate? `git -C ../other push` and `gh -R other/repo`
@@ -2917,7 +2971,12 @@ function checkGit(L, p, cwd, cmd, session, input) {
       try { target = ledgerPath(path.resolve(cwd || process.cwd(), String(o.dir))); } catch (_) { target = null; }
       opLedgerFile = target;   // null = there is no ledger there = there is no permit there
     }
-    const permit = (o.foreign || (o.dir && !opLedgerFile)) ? null : activeGitPermit(L, o.group, opLedgerFile);
+    // `-R` with THIS repository is the same as not writing it. With another one, or if it cannot be told which one it
+    // is, the permit does not count.
+    const named = typeof o.repo === 'string' ? canonicalRepo(o.repo, 'github.com') : null;
+    const foreign = typeof o.repo === 'string' && (named === null || named !== thisRepo);
+    const cannotTell = foreign && (named === null || thisRepo === null);
+    const permit = (foreign || (o.dir && !opLedgerFile)) ? null : activeGitPermit(L, o.group, opLedgerFile);
     const dangers = o.op === 'git push' ? pushDangers(o.args, o.dir ? null : cwd) : [];
     // THE MERGE BELONGS TO THE ORCHESTRATOR. From a lane or from a subagent
     // it warns EVEN WITH a permit: the permit says "this orchestration may
@@ -2965,8 +3024,9 @@ function checkGit(L, p, cwd, cmd, session, input) {
     }
     raiseAlert(L, p, 'git_permit',
       `\`${o.op}\`: there is no registered permit from the owner for ${o.group === 'merge' ? 'merging' : 'commit/push/PR'}` +
-      ((o.dir || o.foreign)
-        ? ` in THAT repository (${o.dir ? `\`-C ${o.dir}\`` : 'the one `-R` names'}): the permit is given per repository, and this is not the one of this orchestration. `
+      ((o.dir || foreign)
+        ? ` in THAT repository (${o.dir ? `\`-C ${o.dir}\`` : 'the one `-R` names'}): the permit is given per repository, and ` +
+          `${cannotTell ? 'I cannot tell whether this is' : 'this is not'} the one of this orchestration. `
         : '. ') +
       `Ask them for it in your terminal, or have them type ${SCOPE_COMMAND[o.group]}.`,
       data, disc);
@@ -3023,6 +3083,72 @@ function checkStash(L, p, cwd, cmd, session, input) {
         sid, noWindow: !sid });
   }
   return ops;
+}
+
+/* ------------------------------------------------ GATE global_resource
+ *
+ * A lane that "cleans up" with `wsl --shutdown`, `docker system prune` or `docker compose down` shuts down
+ * or deletes what belongs to the WHOLE machine: the databases and containers of the other lanes and of the
+ * orchestrator (measured in a real batch). It only OBSERVES, it never denies. The owner in person does not
+ * get it: closing a batch does shut Docker down.
+ *
+ * The command has to be IN COMMAND POSITION (start, after a separator, inside `$(…)`, or after the `-c` of a
+ * SHELL, with its options): a `grep "wsl --shutdown" docs.md`, a `grep -c "docker compose down"` or a commit
+ * message do not warn. In front fit the prefixes that do not change what is run (`if`, `time`, `sudo -u root`,
+ * `FOO="a b"`…). What is only written (`echo`, a heredoc to a file) is emptied first.
+ *
+ * The CAPS (16 prefixes, 8 options, the first 16 KB) are about cost, not about meaning: without them a hostile
+ * command took seconds in the regex (measured: `bash -x ` ×15000 + `docker` = 77 s). No option argument can
+ * start with `-`, so there is no exponential ambiguity. Its known limits are in the gate's row of
+ * `references/control-phase-1-and-2.md`. */
+const SHELL_PREFIXES_RG = String.raw`(?:(?:if|then|else|elif|do|while|until|time|command|builtin|exec|nohup|!|(?:env|sudo)(?:\s+-\S+(?:\s+(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|"'-][^\s;&|]*))?){0,8}|[A-Za-z_]\w*=(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|"'])*)\s+){0,16}`;
+const SHELL_WITH_C_RG = String.raw`(?:^|[\s;&|(])["']?(?:[^\s"';&|]*[\\/])?(?:(?:ba|z|k|da|a)?sh|cmd|powershell|pwsh)(?:\.exe)?["']?\s+(?:[-/][\w-]+(?:\s+(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|"'\/-][^\s;&|]*))?\s+){0,8}?(?:-\w*c|/[ck]|-command)\s+["']?`;
+const COMMAND_START_RG =
+  String.raw`(?:(?:^|[;&|\n]|` + SHELL_WITH_C_RG + String.raw`)\s*` + SHELL_PREFIXES_RG +
+  String.raw`(?:["'][^"'\n]*[\\/]|[^\s"';&|]*[\\/]|["'])?` +
+  String.raw`|(?:[({]|\$\()\s*` + SHELL_PREFIXES_RG + String.raw`(?:[^\s"';&|]*[\\/])?)`;
+const GLOBAL_RESOURCE_PATTERNS = [
+  { label: 'wsl --shutdown', re: new RegExp(COMMAND_START_RG + String.raw`wsl(?:\.exe)?["']?\s+(?:[^\n;&|]*?\s)?--shutdown\b`, 'i') },
+  { label: 'docker system prune', re: new RegExp(COMMAND_START_RG + String.raw`docker(?:\.exe)?["']?\s+system\s+prune\b`, 'i') },
+  { label: 'docker compose down', re: new RegExp(COMMAND_START_RG + String.raw`docker(?:\.exe)?["']?\s+compose\b(?:[^\n;&|]*?\s)?down\b`, 'i') },
+  { label: 'docker stop/rm of ALL the containers ($(docker ps …))',
+    re: new RegExp(COMMAND_START_RG + String.raw`docker(?:\.exe)?["']?\s+(?:container\s+)?(?:stop|rm)\b[^\n;&|]*?(?:\$\(|\(|` + '`' + String.raw`)\s*docker(?:\.exe)?\s+(?:container\s+)?(?:ps|ls)\b` +
+      // …but NOT if that enumeration is FILTERED (`--filter`, `-f`, `-aqf`): that is cleaning up your own.
+      String.raw`(?![^)\n` + '`' + String.raw`]*(?:--filter|\s-[A-Za-z]*f(?:\s|=|$)))`, 'i') },
+  { label: 'docker stop -a', re: new RegExp(COMMAND_START_RG + String.raw`docker(?:\.exe)?["']?\s+(?:container\s+)?stop\b[^\n;&|]*?\s(?:-a|--all)(?![\w-])`, 'i') },
+  // macOS has no `wsl`: Docker's virtual machine goes down when its app quits. The two ways of saying it in AppleScript.
+  { label: 'osascript quitting Docker', re: new RegExp(COMMAND_START_RG + String.raw`osascript["']?\s[^\n]*?(?:\bquit\s+app(?:lication)?\s+\\?"Docker|\bapp(?:lication)?\s+\\?"Docker(?:\s+Desktop)?\\?"\s+to\s+quit\b)`, 'i') },
+];
+const GLOBAL_RESOURCE_TEXT =
+  'This shuts down/deletes resources of the WHOLE machine, not only yours: a lane cleans up only ' +
+  'what "Your resources" lists in its brief. If it really is needed, STOPPED to the orchestrator.';
+
+/** Which GLOBAL shutdown does this command name? The label of the first one that matches, or null. */
+function globalShutdownOf(cmd) {
+  const text = String(cmd || '');
+  if (!/wsl|docker/i.test(text)) return null;   // cheap first
+  const clean = withoutTextThatIsOnlyWritten(text);
+  const p = GLOBAL_RESOURCE_PATTERNS.find((x) => x.re.test(clean));
+  return p ? p.label : null;
+}
+
+// With a hostile command WITH NO match the regex is still quadratic even with the caps (180 KB → 3.9 s, measured).
+const GLOBAL_RESOURCE_MAX_TEXT = 16384;
+
+function checkGlobalResource(L, p, cwd, cmd, session, input) {
+  const label = globalShutdownOf(String(cmd || '').slice(0, GLOBAL_RESOURCE_MAX_TEXT));
+  if (!label) return null;
+  if (isOwnerInPerson(L, input || {})) return null;   // the owner closes the batch: it is not warned
+  const text = String(cmd || '');
+  const sid = warningSid(input);
+  const hc = fingerprint(text);
+  // Dedup PER COMMAND (fingerprint of the text) and per session, with the same shape as `shared_stash`;
+  // with no safe session (a subagent) nothing is skipped.
+  return raiseAlert(L, p, 'global_resource', `\`${label}\`: ${GLOBAL_RESOURCE_TEXT}`,
+    { pattern: label, command: text.slice(0, 200), session: session || null,
+      agent: (input && typeof input.agent_id === 'string') ? input.agent_id : null },
+    `${hc}#${sid}`,
+    { slot: 'global_resource#' + hc, identity: warningIdentity('global_resource', hc), sid, noWindow: !sid });
 }
 
 /* ------------------------------------------- GATE spec_stale */
@@ -3685,7 +3811,8 @@ function settingsPath() {
  *  fall back to the earlier behaviour (settings.json as the single ceiling).
  *
  *  Validation, inventing nothing: real integers (a `"500000"` or a `[500000]` are
- *  not) and `0 < warn < airbag <= 1,000,000`. A warning ABOVE the airbag is not a
+ *  not) and `0 < warn < airbag <= modelWindow()` (1,000,000 unless
+ *  `model_window_tokens` says otherwise). A warning ABOVE the airbag is not a
  *  calibration: it is a warning that never arrives in time, and we prefer to keep
  *  quiet over pretending there are two heights. */
 let CONFIG_CACHE;
@@ -3695,6 +3822,13 @@ function heightsConfig() {
   // The null is not cached: the deadline is not recovered, but neither is an
   // "absent config" left fixed when it does exist.
   if (Date.now() > DEADLINE) return null;
+  // The window is resolved FIRST: if the budget ran out right between the check
+  // above and `rawConfig()`, the window would be the uncached default, and caching
+  // heights validated against a window nobody read would fix them for the process.
+  // And the clock is looked at AGAIN: reading the window may have spent the rest of
+  // the budget, and this function's own read must not start late. (Codex Sol r1, T3.)
+  modelWindow();
+  if (MODEL_WINDOW_CACHE === undefined || Date.now() > DEADLINE) return null;
   CONFIG_CACHE = null;
   try {
     const c = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
@@ -3703,7 +3837,7 @@ function heightsConfig() {
     const airbag = c.airbag_tokens;
     const isInt = (n) => typeof n === 'number' && Number.isInteger(n);
     if (!isInt(warn) || !isInt(airbag)) return CONFIG_CACHE;
-    if (!(warn > 0 && warn < airbag && airbag <= MODEL_WINDOW)) return CONFIG_CACHE;
+    if (!(warn > 0 && warn < airbag && airbag <= modelWindow())) return CONFIG_CACHE;
     CONFIG_CACHE = { warn, airbag };
   } catch (_) { /* absent, unreadable or invalid: we fall back to the settings ceiling */ }
   return CONFIG_CACHE;
@@ -3726,6 +3860,32 @@ function rawConfig() {
     if (c && typeof c === 'object' && !Array.isArray(c)) RAW_CONFIG = c;
   } catch (_) { /* absent or unreadable: no keys */ }
   return RAW_CONFIG;
+}
+
+/** THE MODEL WINDOW in tokens: what 100 % means on the board and in every warning.
+ *
+ *  `model_window_tokens` in orchestrator.config.json (1.3.0). With a 200k model the
+ *  `%` used to be read over a million nobody had; now the owner sets the window and
+ *  the heights to fit inside it. Same pattern as `compactionsThreshold()`: a real
+ *  INTEGER from 10,000 to 100,000,000; missing, 0, negative, decimal, text or out
+ *  of range → the default 1,000,000 (`DEFAULT_MODEL_WINDOW`), which is the
+ *  behaviour from before the key existed.
+ *
+ *  It reads through `rawConfig()` (no disk read of its own) and is cached per
+ *  process, like `heights()`. With the budget spent `rawConfig()` caches nothing
+ *  and gives `{}`: the default is returned and NOT cached either, so a window read
+ *  later is not shadowed. `heightsConfig()` and `heights()` look at
+ *  `MODEL_WINDOW_CACHE` to know whether the window was really read. */
+const MODEL_WINDOW_MIN = 10000;
+const MODEL_WINDOW_MAX = 100000000;
+let MODEL_WINDOW_CACHE;
+function modelWindow() {
+  if (MODEL_WINDOW_CACHE !== undefined) return MODEL_WINDOW_CACHE;
+  const n = rawConfig().model_window_tokens;
+  if (RAW_CONFIG === undefined) return DEFAULT_MODEL_WINDOW;   // no budget: nothing was read, nothing is cached
+  MODEL_WINDOW_CACHE = (typeof n === 'number' && Number.isInteger(n) &&
+    n >= MODEL_WINDOW_MIN && n <= MODEL_WINDOW_MAX) ? n : DEFAULT_MODEL_WINDOW;
+  return MODEL_WINDOW_CACHE;
 }
 
 // BRAKES (the owner, 2026-09-15 21:30 and 21:40). A brake with the value `"block"`
@@ -3770,7 +3930,7 @@ function airbagFromSettings() {
   try {
     const s = JSON.parse(fs.readFileSync(settingsPath(), 'utf8'));
     const n = s && typeof s === 'object' && !Array.isArray(s) ? s.autoCompactWindow : undefined;
-    if (typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= MODEL_WINDOW) return n;
+    if (typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= modelWindow()) return n;
   } catch (_) { /* no settings, unreadable, or without the key */ }
   return null;
 }
@@ -3789,15 +3949,23 @@ function heights() {
   // warned about, which is the honest degradation. It is not cached: the deadline
   // is not recovered, but neither is it faked.
   // (Codex gpt-6-astra, 2nd round, medium.)
-  if (Date.now() > DEADLINE) return { warn: MODEL_WINDOW, airbag: MODEL_WINDOW, declared: false, source: 'no-budget' };
+  if (Date.now() > DEADLINE) return { warn: modelWindow(), airbag: modelWindow(), declared: false, source: 'no-budget' };
+  // The window first (T3, 1.3.0): heights cached against a window that was never
+  // read (budget spent in between) would stay wrong for the whole process.
+  const win = modelWindow();
+  if (MODEL_WINDOW_CACHE === undefined) return { warn: win, airbag: win, declared: false, source: 'no-budget' };
   const c = heightsConfig();
   if (c !== null) {
     HEIGHTS_CACHE = { warn: c.warn, airbag: c.airbag, declared: true, source: 'config' };
     return HEIGHTS_CACHE;
   }
+  // A null from `heightsConfig()` WITHOUT `CONFIG_CACHE` means "not read: the budget
+  // ran out", not "invalid heights": falling back to settings.json and caching that
+  // would hide a valid config for the whole process. (Codex Sol r1, T3.)
+  if (CONFIG_CACHE === undefined) return { warn: win, airbag: win, declared: false, source: 'no-budget' };
   const n = airbagFromSettings();
   HEIGHTS_CACHE = n === null
-    ? { warn: MODEL_WINDOW, airbag: MODEL_WINDOW, declared: false, source: 'none' }
+    ? { warn: win, airbag: win, declared: false, source: 'none' }
     : { warn: n, airbag: n, declared: true, source: 'settings' };
   return HEIGHTS_CACHE;
 }
@@ -3812,7 +3980,7 @@ function heights() {
  *  dispatch to full terminals — ALSO looks at the half height, not at the airbag.
  *  A terminal above the warning is about to hand off: it is no place for a new
  *  brief, even if it has not compacted yet. */
-function loadThreshold() { return Math.min(1, heights().warn / MODEL_WINDOW); }
+function loadThreshold() { return Math.min(1, heights().warn / modelWindow()); }
 
 /** Is there a DECLARED ceiling? Without one nothing is warned about, not even a
  *  session that reached exactly the million: the default 100 % is "there is no
@@ -3825,7 +3993,7 @@ function pctThreshold() { return Math.round(loadThreshold() * 100); }
  *  config (`orchestrator.config.json`, `airbag_tokens: 600000`), 60. It said "today
  *  55" and that number was no longer the one the config sets. (Remainder of T6,
  *  2026-09-21.) */
-function pctAirbag() { return Math.round(Math.min(1, heights().airbag / MODEL_WINDOW) * 100); }
+function pctAirbag() { return Math.round(Math.min(1, heights().airbag / modelWindow()) * 100); }
 /** "500k", "600k": the numbers as the owner says them. */
 function inThousands(n) { return Math.round(Number(n) / 1000) + 'k'; }
 /** Where the heights come from, to say it on the board and at startup. */
@@ -4169,9 +4337,9 @@ function callAgents(L, p, input) {
     // that already finished unblocks nothing.
     const ctx = Number(f.ctx);
     if (cap !== null && Number.isFinite(ctx) && ctx > 0 && agentAlive(f) &&
-        ctx / MODEL_WINDOW >= cap && f.warned_threshold !== true) {
+        ctx / modelWindow() >= cap && f.warned_threshold !== true) {
       const a = raiseAlert(L, p, 'terminal_load',
-        `your agent ${label} is at ${Math.round(ctx / 1000)}k (${Math.round((ctx / MODEL_WINDOW) * 100)} %): ` +
+        `your agent ${label} is at ${Math.round(ctx / 1000)}k (${Math.round((ctx / modelWindow()) * 100)} %): ` +
         'tell it to write its partial receipt now.',
         { agent: f.id, ctx }, 'agent-cap#' + f.id);
       if (a) { f.warned_threshold = true; out.push(a.text); }
@@ -4231,7 +4399,7 @@ function agentsText(cards) {
   if (!cards || !cards.length) return 'subagents: no measurable subagents (there is no `subagents/` folder for this session).\n';
   const k = (n) => (Number.isFinite(Number(n)) && Number(n) > 0 ? Math.round(Number(n) / 1000) + 'k' : '—');
   const pct = (n) => (Number.isFinite(Number(n)) && Number(n) > 0
-    ? Math.round((Number(n) / MODEL_WINDOW) * 100) + ' %' : '— %');
+    ? Math.round((Number(n) / modelWindow()) * 100) + ' %' : '— %');
   const lines = ['SUBAGENTS (REAL context, read from their transcript; what was written goes at the end):'];
   const sorted = cards.slice().sort((a, b) => (Number(b.ctx) || 0) - (Number(a.ctx) || 0));
   for (const f of sorted) {
@@ -4303,7 +4471,7 @@ function noteSession(L, input) {
   // (Codex gpt-6-astra, 1st round, HIGH.)
   //
   // A `null` rearms nothing: it could not be measured, no opinion is offered.
-  if (tokens !== null && hasDeclaredCeiling() && tokens / MODEL_WINDOW < loadThreshold()) {
+  if (tokens !== null && hasDeclaredCeiling() && tokens / modelWindow() < loadThreshold()) {
     // It is looked at BEFORE switching the mark off: `hadCrossed` is what tells
     // "this terminal dropped below the warning" apart from "this terminal never
     // went up at all".
@@ -4469,7 +4637,7 @@ function loadRows(L) {
         tokens,
         // ALWAYS against the million, which is what Claude Code shows. 403,353
         // tokens are 40 %, not 73 % of something else (the owner, 09-15).
-        pct: tokens === null ? null : tokens / MODEL_WINDOW,
+        pct: tokens === null ? null : tokens / modelWindow(),
         ago: isNaN(t) ? null : Math.max(0, Math.round((now - t) / 60000)),
         // With no readable date it is not alive either: it is not known.
         alive: !isNaN(t) && (now - t) <= SESSION_ALIVE_MS,
@@ -4492,7 +4660,7 @@ function freeTerminals(rows) {
 function loadText(L) {
   const rows = loadRows(L);
   const lines = [];
-  lines.push(`LOAD BOARD — the model window (${MODEL_WINDOW} tokens) is 100 % · ` +
+  lines.push(`LOAD BOARD — the model window (${modelWindow()} tokens) is 100 % · ` +
     `your load ceiling is at ${pctThreshold()} % (${heightsLabel()})`);
   if (!rows.length) {
     lines.push('  (no session registered in this program yet)');
@@ -4636,7 +4804,7 @@ function checkDispatchLoad(L, p, content, session, file) {
     `You are writing ${path.basename(String(file || '')) || 'a dispatch'} with "Folder: ${folder}". ` +
     `That lane is at ${pct} % of the million and your ceiling is at ${pctThreshold()} %: ` +
     `consider launching an Opus subagent yourself as lane lead instead of loading that terminal. ` +
-    `(session ${f.short}: ${f.tokens} of ${MODEL_WINDOW} tokens · terminals below ${pctThreshold()} %: ${freeTerminals(rows)}) ` +
+    `(session ${f.short}: ${f.tokens} of ${modelWindow()} tokens · terminals below ${pctThreshold()} %: ${freeTerminals(rows)}) ` +
     `The whole board: node "${__filename}" load`,
     { folder, session: f.id, pct, tokens: f.tokens, file: String(file || '') });
   return f;
@@ -4745,6 +4913,34 @@ function excludeOrchestratorFolder(ledgerFilePath) {
  *  A handover that already exists at the target with the same name is NOT
  *  overwritten: the source one is left where it is and counted separately. Losing
  *  somebody's handover is worse than leaving an old folder there one more day.
+ *
+ *  EACH FILE GOES CLAIM → COPY → UNLINK (Codex gpt-5.6-sol r11 on 1.2.0, MEDIUM):
+ *   1. CLAIM: the file is `rename`d to a private name in the SAME old folder,
+ *      `<name>.migrating-<pid>`. A rename inside one folder is atomic, so when two
+ *      hooks migrate at once each file goes to exactly one of them; the other one
+ *      gets ENOENT and counts nothing, because that file is somebody else's job.
+ *      Before the claim it was copy → stat → unlink straight on the source: the
+ *      loser counted as "clashed" a file the winner was moving, and the winner's
+ *      `unlink` could hit a source the loser still had open (on Windows that
+ *      fails, and the handover was left in both folders).
+ *   2. COPY with COPYFILE_EXCL from the claimed file to the target. If the target
+ *      already has that name, the claimed file gets its ORIGINAL name back and is
+ *      counted as clashed; if even that rename fails, it stays under the claimed
+ *      name. Duplicated is fixed by looking; lost is not.
+ *   3. UNLINK of the claimed file.
+ *  A CLAIM LEFT BEHIND by a process that died halfway (`*.migrating-<pid>` whose
+ *  pid is no longer alive) gets its original name back, if that name is free, and
+ *  is migrated like the rest; one whose process is alive is skipped, its owner
+ *  finishes it. No age heuristic.
+ *  THE BUDGET is checked BEFORE claiming a file, never between the claim and the
+ *  unlink: a claimed file is always finished.
+ *  "Only if that name is free" is a look (`lstat`) followed by a `rename`, not one
+ *  atomic step. Nothing in this function can fill that gap: a name `<x>` is only
+ *  ever re-created from a claim of `<x>`, and only one of `<x>` and its claims
+ *  exists at a time, because a claim is born by renaming `<x>` away.
+ *  Today the skill load runs under the ledger lock, so two loads of the SAME ledger
+ *  do not overlap; the claim makes this function safe on its own, without leaning
+ *  on that lock.
  *  Returns `{moved, clashed, removed}` or null if there was nothing to migrate. */
 function migrateOldHandovers(L, ledgerFilePath) {
   const old = oldHandoversFolder(ledgerFilePath);
@@ -4767,19 +4963,77 @@ function migrateOldHandovers(L, ledgerFilePath) {
   if (containedFolder(target, handoversRoot(ledgerFilePath)) === null) return null;
   let moved = 0, clashed = 0;
   const renamed = new Map();   // old path → new path, to fix the ledger
-  for (const n of names) {
+  const CLAIM_MARK = '.migrating-';
+  // The claimed file gets its original name back ONLY if that name is free: a
+  // `rename` on top of an existing file would replace it on macOS/Linux. If it
+  // cannot, it stays claimed — duplicated is fixed by looking; lost is not.
+  const giveBack = (claimed, source) => {
+    try { fs.lstatSync(source); return; } catch (e) { if (!e || e.code !== 'ENOENT') return; }
+    try { fs.renameSync(claimed, source); } catch (_) { /* it stays under the claimed name */ }
+  };
+  for (const name of names) {
     // The hook's budget rules: a huge old folder cannot leave the ledger blocked.
-    // Whatever is left is migrated on the next load.
+    // Whatever is left is migrated on the next load. It is checked HERE, before
+    // claiming, and nowhere else: a file already claimed is always finished.
     if (Date.now() > DEADLINE) break;
+    let n = name;
+    // A CLAIM LEFT BEHIND: `<original>.migrating-<pid>`. If its process is alive,
+    // that process is migrating it right now and it is not touched. If it died, the
+    // file gets its original name back (only if that name is free) and goes on
+    // below like any other. Our own pid can only be a leftover of a dead process
+    // that had the same pid: this one finishes every claim before the next name.
+    const leftover = /^(.+)\.migrating-([1-9]\d*)$/.exec(n);
+    if (leftover) {
+      if (Number(leftover[2]) !== process.pid && processAlive(leftover[2])) continue;
+      // Only a NORMAL FILE is a claim this function left: a folder or a link with
+      // that shape is not renamed (it would not be migrated either).
+      try { if (!fs.lstatSync(path.join(old, n)).isFile()) continue; } catch (_) { continue; }
+      const original = path.join(old, leftover[1]);
+      try { fs.lstatSync(original); continue; }   // the name is taken: it stays as it is
+      catch (e) { if (!e || e.code !== 'ENOENT') continue; }
+      try { fs.renameSync(path.join(old, n), original); }
+      catch (_) { continue; }   // ENOENT: another hook recovered it first
+      n = leftover[1];
+    }
     const source = path.join(old, n);
     // `lstat`: a link in the old folder is neither moved nor followed.
     let st;
     try { st = fs.lstatSync(source); if (!st.isFile()) continue; } catch (_) { continue; }
     const dest = path.join(target, n);
+    // The key is taken BEFORE the claim, from the ORIGINAL name: that is the path
+    // the ledger stores, not the claimed one.
+    const sourceKey = keyOfPath(source);
+    const claimed = source + CLAIM_MARK + process.pid;
+    // Our claimed name already taken can only be a leftover of a dead process that
+    // had our pid and whose original name was taken too (above). The claim would
+    // REPLACE it (`rename` replaces), so this file is not claimed: both stay.
+    // Only this process creates names with its pid, so here look-then-rename has
+    // no gap.
+    try { fs.lstatSync(claimed); clashed++; continue; }
+    catch (e) { if (!e || e.code !== 'ENOENT') { clashed++; continue; } }
+    // THE CLAIM. Losing it (ENOENT) means another hook claimed this file first: it
+    // is that hook's, and it is not counted here. Any other failure leaves the file
+    // where it was, counted as clashed, and it is tried again on the next load. On
+    // Windows that is a file open somewhere else without delete sharing; the copy
+    // → unlink of before failed on that same file at the `unlink`, leaving it in
+    // both folders.
+    try { fs.renameSync(source, claimed); }
+    catch (e) {
+      if (e && e.code === 'ENOENT') continue;
+      clashed++;
+      continue;
+    }
+    // From here on the file is ours and it is finished, whatever happens.
+    try {
+      // The claimed file is looked at again: it is the one that is copied, and its
+      // size and date are what the copy is compared with below.
+      st = fs.lstatSync(claimed);
+      if (!st.isFile()) { giveBack(claimed, source); continue; }
+    } catch (_) { giveBack(claimed, source); continue; }
     try {
       // COPYFILE_EXCL fails if the target already exists — without the gap between
       // `existsSync` and the write, which is where another terminal could slip in.
-      fs.copyFileSync(source, dest, fs.constants.COPYFILE_EXCL);
+      fs.copyFileSync(claimed, dest, fs.constants.COPYFILE_EXCL);
       // A MOVE keeps the date. The copy does not on macOS/Linux (Windows does):
       // without this, a 40-day-old handover came out of the migration born today
       // and the cleanup by age, right afterwards, no longer saw it as old.
@@ -4791,7 +5045,7 @@ function migrateOldHandovers(L, ledgerFilePath) {
       // (Codex gpt-5.6-sol, rounds 7 and 8 of the CI-portability fix, MEDIUM).
       let stable = false;
       try {
-        const after = fs.lstatSync(source);
+        const after = fs.lstatSync(claimed);
         stable = after.isFile() && after.size === st.size && after.mtimeMs === st.mtimeMs;
       } catch (_) { stable = false; }
       try {
@@ -4801,13 +5055,18 @@ function migrateOldHandovers(L, ledgerFilePath) {
       // The original is only deleted AFTER the copy is complete: if something blows
       // up halfway, the worst that happens is that the handover exists twice.
       // Duplicated is fixed by looking; lost is not.
-      // The key is taken BEFORE the `unlink`, as the cleanup by age does: afterwards
-      // only the folder resolves (Codex gpt-5.6-sol r11, MEDIUM).
-      const sourceKey = keyOfPath(source);
-      fs.unlinkSync(source);
+      // The key was taken BEFORE the claim (above), as the cleanup by age does:
+      // afterwards only the folder resolves (Codex gpt-5.6-sol r11, MEDIUM).
+      fs.unlinkSync(claimed);
       renamed.set(sourceKey, dest);
       moved++;
-    } catch (_) { clashed++; }
+    } catch (_) {
+      // A clash at the target, or an `unlink` that failed after a good copy: the
+      // file gets its original name back, so no `*.migrating-*` is left behind and
+      // the path the ledger stores still exists.
+      clashed++;
+      giveBack(claimed, source);
+    }
   }
   // THE STORED PATHS ARE FIXED HERE. The ledger stores ABSOLUTE paths
   // (`L.handovers[].path`, `sessions[].handover_written`, `handover_requested`); if
@@ -5312,14 +5571,7 @@ function cleanupOnArchive(L, ledgerFilePath) {
  *  of the same repo sees. */
 function isHandoverPath(abs, ledgerFilePath) {
   if (!abs || typeof abs !== 'string' || !ledgerFilePath) return false;
-  const n = (p) => {
-    let r;
-    try { r = path.resolve(String(p)); } catch (_) { return null; }
-    return CASE_INSENSITIVE_FS ? r.toLowerCase() : r;
-  };
-  const inside = n(path.dirname(abs));
-  const folder = n(handoversFolder(ledgerFilePath));
-  return inside !== null && folder !== null && inside === folder;
+  return sameFolder(path.dirname(abs), handoversFolder(ledgerFilePath));
 }
 
 /** Writes down in the ledger that a lane left its handover: who wrote it, where,
@@ -5333,7 +5585,7 @@ function isHandoverPath(abs, ledgerFilePath) {
  *  readers when the announcement moved to the compactions.) */
 function noteHandover(L, sid, abs) {
   if (!Array.isArray(L.handovers)) L.handovers = [];
-  const existing = L.handovers.find((t) => t && t.path === abs);
+  const existing = L.handovers.find((t) => t && sameAbsPath(t.path, abs));
   if (existing) {
     // The SAME path written again is a NEW handover, not a footnote to the
     // previous one: two crossings in the same minute share a file name. If the
@@ -5451,7 +5703,7 @@ function recognizeHandoverOnDisk(L, sid, s) {
 function closeSpecificHandover(L, sid, handoverFilePath) {
   if (!Array.isArray(L.handovers)) return;
   for (const t of L.handovers) {
-    if (t && typeof t === 'object' && !t.closed_at && t.session === sid && t.path === handoverFilePath) {
+    if (t && typeof t === 'object' && !t.closed_at && t.session === sid && sameAbsPath(t.path, handoverFilePath)) {
       t.closed_at = iso();
     }
   }
@@ -6057,7 +6309,7 @@ function checkOwnLoad(L, p, input) {
   if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return null;
   if (Date.now() > DEADLINE) return null;   // with no budget we do not start reading
   if (!hasDeclaredCeiling()) return null;   // with no declared ceiling there is nothing to declare
-  const pct = v / MODEL_WINDOW;
+  const pct = v / modelWindow();
   // The rearm (dropping below the ceiling arms the warning again) is NOT here: it
   // is in `noteSession`, which runs on every event. See why there.
   if (pct < loadThreshold()) return null;
@@ -6088,7 +6340,7 @@ function checkOwnLoad(L, p, input) {
     `where you are going, what is missing, what did not work, what is verified and with what. ` +
     `When Claude Code compacts your memory, you will read it yourself and carry on in THIS terminal. ` +
     `Do not stop, do not ask to end anything. ` +
-    `(session ${label}: ${v} of ${MODEL_WINDOW} tokens)`,
+    `(session ${label}: ${v} of ${modelWindow()} tokens)`,
     { session: sid, pct: Math.round(pct * 100), tokens: v, crossing, handover: target },
     sid + '#' + birthMark + '#' + crossing);
   if (!a) return null;
@@ -6802,7 +7054,7 @@ function checkZero(L, p, command, output, input) {
 /* A RED IS NOT YOURS UNTIL YOU CHECK IT. On 09-21 three lanes of this very skill
  * —and an orchestrator of another project— chased for half an hour a red test
  * that belonged to the ENVIRONMENT: CRLF in a newborn worktree, failures that
- * were ALREADY in `master`, or the suite testing the INSTALLED copy of the script
+ * were ALREADY in `master`, or the suite testing another copy of the script
  * instead of the worktree's. The pattern repeats because the agent attributes
  * causality to the only change it knows: its own.
  *
@@ -7019,10 +7271,10 @@ function eventActor(input) {
 }
 
 /** WHICH COPY of the script was tested: the no. 1 trap of all the lanes. Without
- *  `ORQ_HOOK`, the suite falls back to the INSTALLED script and the red (or the
- *  green) belongs to another file. It is read from the command itself —the only
- *  thing the hook sees of the child— and, if the command does not say it, from the
- *  hook's own environment. */
+ *  `ORQ_HOOK`, the suite tests the skill of the folder of ITS file: if that is not
+ *  yours, the red (or the green) belongs to another script. It is read from the
+ *  command itself —the only thing the hook sees of the child— and, if the command
+ *  does not say it, from the hook's own environment. */
 function testedTarget(cmd) {
   // THE CLEAN COMMAND IS LOOKED AT, not the raw one. `echo "ORQ_HOOK=C:/fake.js" && ORQ_HOOK=C:/real.js node …`
   // attributed the run to the FAKE copy: the text that is only printed beat the
@@ -7043,7 +7295,7 @@ function normalizeTargetPath(r) { return String(r === undefined || r === null ? 
  *
  *  That MISSING counts as unknown is from Codex `gpt-5.6-sol` (round 1 of T7,
  *  HIGH) and he is right: if the base declares the worktree's script and the run
- *  does not say what it executed, the INSTALLED copy may have run — which is
+ *  does not say what it executed, another copy may have run — which is
  *  exactly the incident this gate exists to prevent. It costs a few extra
  *  "unknown", and it comes cheap: the warning still asks the two questions, and
  *  for the comparison to work it is enough to put `ORQ_HOOK=…` in front of the
@@ -7059,7 +7311,7 @@ function compareWithBase(L, suite, ids, cwd, target) {
   if (!base.target || !target) {
     return { present: true, unknown: true, reason: !base.target
       ? 'the baseline was saved without declaring WHICH COPY of the script it tested (`baseline --save … --target <path>`)'
-      : 'this command does not say which copy it ran: put `ORQ_HOOK=<path>` in front and repeat, or the INSTALLED copy may have run' };
+      : 'this command does not say which copy it ran (without `ORQ_HOOK`, the one in the folder of its file): put `ORQ_HOOK=<path>` in front and repeat' };
   }
   if (normalizeTargetPath(base.target) !== normalizeTargetPath(target)) {
     return { present: true, unknown: true, reason: `the base tested ${base.target} and this tested ${target}` };
@@ -7161,7 +7413,7 @@ function checkRepeatedRed(L, p, command, output, input, isBackground) {
   const sample = r.ids.slice(0, 3).map((i) => i.slice(0, 70)).join(' · ');
   let txt = `Second run of ${suite.name} with the SAME ${r.ids.length} failures (${sample}${r.ids.length > 3 ? ' …' : ''}). ` +
     `Before touching more code: which copy was run? ` +
-    (target ? `(ORQ_HOOK = ${target} — check it, do not assume it) ` : '(no `ORQ_HOOK` in sight: the INSTALLED copy may have been tested and not your worktree\'s) ') +
+    (target ? `(ORQ_HOOK = ${target} — check it, do not assume it) ` : '(without `ORQ_HOOK`, the suite tests the skill of the folder of its file: check that it is yours) ') +
     `is it just as red WITHOUT your change, in an isolated copy? Compare with the baseline (\`baseline --view\`).`;
   const cmp = compareWithBase(L, suite, r.ids, cwd, target);
   if (!cmp.present) {
@@ -7634,6 +7886,9 @@ const DEFAULT_CONDITIONAL_ANGLES = [
   { name: 'false positives and false negatives',
     when: 'the diff adds or touches a check, a gate, a validator or a hook',
     question: 'what legitimate input does it over-block, and what bad input does it let through?' },
+  { name: 'property-based tests',
+    when: 'the diff touches money calculations (prices, costs, totals, account statements, history; even if the app does not move real money), state transitions or permissions',
+    question: 'is there at least one property-based test (a rule that always holds, tried with many generated inputs) derived from the business rule and not from the code, and was it seen failing when that rule was broken? If the library (fast-check, hypothesis) is not in the repo and installing it was not authorised, it is a note, not a finding.' },
 ];
 function conditionalAngles() {
   const c = rawConfig().conditional_angles;
@@ -8320,6 +8575,8 @@ function handlePreToolUse(L, p, input) {
     checkGit(L, p, cwd, ti.command, input.session_id, input);
     // T55: and `git stash` with several worktrees (refs/stash belongs to all). It only warns.
     checkStash(L, p, cwd, ti.command, input.session_id, input);
+    // And a shutdown of Docker/WSL for the WHOLE machine from a lane. It only warns.
+    checkGlobalResource(L, p, cwd, ti.command, input.session_id, input);
   }
   recordEvent(L, 'pre', { tool });
 }
@@ -8448,7 +8705,7 @@ function handlePostToolUse(L, p, input) {
       // else in this block (receipt, identity, delivery, load) DOES keep
       // running for a subagent: they are warnings, not accreditation.
       if (!subagentSignal(input)) {
-        L.dispatches = L.dispatches.filter((d) => d && d.path !== abs);
+        L.dispatches = L.dispatches.filter((d) => d && !sameAbsPath(d.path, abs));
         L.dispatches.push({ path: abs, at: iso() });
         while (L.dispatches.length > DISPATCHES_MAX) L.dispatches.shift();
       } else {
@@ -8705,11 +8962,15 @@ function linesOutsideFence(text) {
   const outside = [];
   let fence = null;   // { ch, n } of the OPEN fence
   for (const l of String(text || '').split('\n')) {
-    const m = /^\s*(`{3,}|~{3,})/.exec(l);
+    const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(l);
     if (m) {
-      const ch = m[1][0], n = m[1].length;
+      const ch = m[1][0], n = m[1].length, tail = m[2];
       if (fence === null) { fence = { ch, n }; continue; }
-      if (ch === fence.ch && n >= fence.n) { fence = null; continue; }
+      // THE CLOSING ONE GOES ALONE ON ITS LINE: Markdown only admits text after the OPENING fence (the
+      // language, ```js); a "``` comment" line inside an open fence
+      // is CONTENT, it does not close it. Before, it closed, and what came after —an
+      // F1 · mark, a screen declaration— counted as normal text.
+      if (ch === fence.ch && n >= fence.n && !/\S/.test(tail)) { fence = null; continue; }
       // A fence of ANOTHER kind (or shorter) inside the open one is CONTENT.
     }
     if (fence === null) outside.push(l);
@@ -9655,7 +9916,7 @@ function handleStop(L, p, input) {
       mySession.compaction_warned = true;
       const myV = mySession.context_tokens;
       const myPct = (typeof myV === 'number' && Number.isFinite(myV) && myV > 0)
-        ? `${Math.round((myV / MODEL_WINDOW) * 100)} %` : '? %';
+        ? `${Math.round((myV / modelWindow()) * 100)} %` : '? %';
       lines.push(`You just compacted (${hhmm(mySession.compacted_at)}), you are at ${myPct}, you are still here.`);
     }
   }
@@ -10136,7 +10397,8 @@ function contextNoteText(input, cwd) {
   const branch = git(['branch', '--show-current'], cwd);
   const status = git(['status', '--short'], cwd);
   const dirty = status === null ? null : status.split('\n').filter(Boolean).slice(0, 15);
-  const stat = git(['diff', '--stat'], cwd);
+  // `git diff` locks the index too (to save new dates) and ignores GIT_OPTIONAL_LOCKS; without that, `--stat` says the same.
+  const stat = git(['-c', 'diff.autoRefreshIndex=false', 'diff', '--stat'], cwd);
   const diffSummary = stat === null ? null : (stat.split('\n').filter(Boolean).pop() || '');
   const hers = herMessages(input && input.transcript_path);
   const pending = pendingClaims(claimRealityKey(input));
@@ -10566,7 +10828,7 @@ function handleSessionStart(L, p, input) {
   const s = (sid && L.sessions && hasOwn(L.sessions, sid)) ? L.sessions[sid] : null;
   const v = s && typeof s === 'object' ? s.context_tokens : null;
   const measured = (typeof v === 'number' && Number.isFinite(v) && v > 0);
-  const pct = measured ? Math.round((v / MODEL_WINDOW) * 100) : null;
+  const pct = measured ? Math.round((v / modelWindow()) * 100) : null;
   // DISK RULES (point 10): if the handover was written by command (`cp`, `copy`, a
   // heredoc), the `PostToolUse` of Write/Edit did not see it, but it is there.
   recognizeHandoverOnDisk(L, sid, s);
@@ -11690,6 +11952,9 @@ const BRIEF_SECTIONS = [
   'YOUR ROLE', 'Where you work', 'Your files (EXCLUSIVE)', 'How it is verified HERE',
   'Affected specs', 'ESCALATE IF', 'NEVER YOURS', 'You are done when', 'Your receipt',
 ];
+// The three that `review --brief` extracts for Codex (layer 3). ONE single list, read by `review` and by
+// `validate --brief`: a brief went through `validate` without "What you do" and then `review` did not start.
+const REVIEW_BRIEF_SECTIONS = ['What you do — and what you do NOT', 'Decisions already made', 'You are done when'];
 
 /* ---- THE CANONICAL BLOCK OF "How you stop", READ FROM THE REAL TEMPLATE (T4/G2)
  *
@@ -11895,6 +12160,316 @@ function existsFromSomeRoot(root, rel) {
   return null;
 }
 
+/* ---- THE OWNER'S FIXED RULES, DEMANDED IN "## Decisions already made"
+ *
+ * Three rules go in EVERY brief instead of living in the orchestrator's memory: F1 (reproduce
+ * before fixing), F2 (test data only through the screens) and F3 (what the owner sees before the
+ * merge). The template carries them; a brief written without starting from the template went
+ * through `validate --brief` and the lane worked without them.
+ *
+ * WHEN IT APPLIES: to EVERY brief that goes through `validate --brief`, without telling
+ * "fix" apart from "investigation" — that distinction cannot be read from the
+ * text reliably: the rule that does not apply is DECLARED, not omitted. The only way out is a line
+ * `F<n> — does not apply: <reason>` with the reason written, like the
+ * "no change" exemption of the specs. Without the section, without the mark and without the declaration:
+ * failure, with the fix.
+ *
+ * They are recognised BY THEIR MARK (`F1 ·`, `F2 ·`, `F3 ·`), not by the whole text,
+ * so that each brief can adapt the wording (the SHA of `origin/main`, the
+ * name of the screen). And only the lines OUTSIDE a code fence count:
+ * a quoted example is not a rule given. */
+const BRIEF_DECISIONS_SECTION = 'Decisions already made';
+const BRIEF_FIXED_RULES = ['F1', 'F2', 'F3'];
+
+/** The BODY of an item: what is left after removing, in this order, the
+ *  spaces, a bullet or number (followed by a space), more spaces, an opening
+ *  bold or backtick, and more spaces. The rule (or its declaration)
+ *  is ONE LINE whose body STARTS with `F<n>`: a mention in the middle of another
+ *  sentence ("…unless F1 does not apply", or the template's explanation, which
+ *  names `F1 ·` between quotes) is neither the rule nor its declaration.
+ *
+ *  IT IS TRIMMED IN STEPS, NOT WITH A SINGLE EXPRESSION: the earlier version was `^\s*(bullet)?\s*(bold)?\s*F1`, and
+ *  three `\s*` in a row separated by optional groups backtrack
+ *  superlinearly — measured: 1,000 spaces 196 ms, 3,000
+ *  spaces 5 s, 6,000 spaces does not finish in 60 s. A line of spaces in a
+ *  brief hung `validate --brief`. Each step here is an anchored expression
+ *  with ONE single quantifier: linear. */
+function itemBody(line) {
+  return String(line || '')
+    .replace(/^\s+/, '')
+    .replace(/^(?:[-*+]|\d{1,9}[.)])(?=\s)/, '')
+    .replace(/^\s+/, '')
+    .replace(/^(?:\*\*|__|`)/, '')
+    .replace(/^\s+/, '');
+}
+
+/** Reads a "Decisions already made" section and returns which fixed rules it carries with
+ *  their mark, which ones it declares "does not apply" with a reason, and which declarations are
+ *  broken (no reason, or not in the form). `{present: Set, notApplicable: {F<n>: reason}, broken: [{rule, line}]}`.
+ *  A rule PRESENT with its mark on some line wins over a broken
+ *  declaration on another: `fixedRulesFailures` filters the broken ones against the present ones. */
+function briefFixedRules(section) {
+  const out = { present: new Set(), notApplicable: {}, broken: [] };
+  if (section === null || section === undefined) return out;
+  // ONE broken one is noted per rule (the first line): with 50,000 broken lines the
+  // message does not grow without a cap, and whoever reads it fixes one line and validates again.
+  const noteBroken = (f, l) => { if (!out.broken.some((y) => y.rule === f)) out.broken.push({ rule: f, line: l.trim() }); };
+  for (const l of linesOutsideFence(section)) {
+    const body = itemBody(l);
+    for (const f of BRIEF_FIXED_RULES) {
+      if (!new RegExp('^' + f + '(?!\\d)').test(body)) continue;
+      // The declaration: `F<n> — does not apply: <reason>`. ONE dash of
+      // any length (—, –, -) and bold around it are tolerated, but the reason has
+      // to be left with text. Several dashes in a row ("---") is not the form.
+      const m = new RegExp('^' + f + '\\s*[—–-]\\s*does\\s+not\\s+apply\\s*:(.*)$', 'i').exec(body);
+      if (m) {
+        const reason = m[1].replace(/^[\s*_`]+|[\s*_`]+$/g, '').trim();
+        if (reason) { if (!out.notApplicable[f]) out.notApplicable[f] = reason; }
+        else noteBroken(f, l);
+        continue;
+      }
+      // THE MARK FOLLOWED BY "does not apply" IS NOT THE RULE: `F2 · does not apply: investigation` neither carries F2 nor uses the
+      // only valid exemption; it is checked BEFORE taking the mark as present. And with
+      // any emphasis in front ("*does not apply*", "_does not apply_", "**does not apply**"),
+      // not only bold (`- F2 · *does not apply: …*` slipped through).
+      if (new RegExp('^' + f + '\\s*·\\s*[*_`]{0,2}\\s*does\\s+not\\s+apply\\b', 'i').test(body)) { noteBroken(f, l); continue; }
+      if (new RegExp('^' + f + '\\s*·').test(body)) { out.present.add(f); continue; }
+      // It starts with the rule and says "does not apply", but not in the exact form
+      // (the dash or the colon is missing): it is said, instead of counting it as plainly missing.
+      if (/does\s+not\s+apply/i.test(body)) noteBroken(f, l);
+    }
+  }
+  return out;
+}
+
+/** The failures of the fixed rules of a brief (empty list if it is fine). */
+function fixedRulesFailures(text) {
+  const failures = [];
+  // THE SECTION IS LOOKED FOR WITH THE FENCES ALREADY REMOVED: `briefSection` knows nothing about fences, so a
+  // `## Decisions already made` quoted INSIDE a code block —with its
+  // three example marks— accredited the rules, and the other way round, a `## example`
+  // inside code cut the real section before its rules. Removing
+  // the fenced lines first, the section is the real one and what is left
+  // inside it is all already outside a fence.
+  const decisions = briefSection(linesOutsideFence(text).join('\n'), BRIEF_DECISIONS_SECTION);
+  const list = BRIEF_FIXED_RULES.join(' · ');
+  const howToFix = 'Fix: copy the "Owner\'s fixed rules" block of references/brief-template.md ' +
+    `(the three lines that start with "**F1 ·", "**F2 ·" and "**F3 ·") inside "## ${BRIEF_DECISIONS_SECTION}"; ` +
+    'if one really does not apply to this lane, instead of deleting it write a line "F<n> — does not apply: <reason>" with the reason';
+  if (decisions === null) {
+    failures.push(`field "## ${BRIEF_DECISIONS_SECTION}": MISSING, and it is where the owner's fixed rules go (${list}). ` +
+      `Fix: copy that heading from references/brief-template.md, exactly, with "## " in front, and below it the "Owner's fixed rules" block ` +
+      '(F1 · F2 · F3); the one that does not apply is declared in a line "F<n> — does not apply: <reason>"');
+    return failures;
+  }
+  const r = briefFixedRules(decisions);
+  // A broken declaration only counts if the rule is neither given nor properly declared
+  // on another line (there is already one per rule from `briefFixedRules`).
+  const broken = r.broken.filter((x) => !r.present.has(x.rule) && !r.notApplicable[x.rule]);
+  for (const b of broken) {
+    failures.push(`field "## ${BRIEF_DECISIONS_SECTION}": the fixed rule ${b.rule} is declared "does not apply" WITHOUT a reason or badly written ` +
+      `("${b.line.slice(0, 70)}"). Exact fix: "${b.rule} — does not apply: <reason>", with the reason written after the colon`);
+  }
+  const missing = BRIEF_FIXED_RULES.filter((f) => !r.present.has(f) && !r.notApplicable[f] && !broken.some((x) => x.rule === f));
+  if (missing.length) {
+    failures.push(`field "## ${BRIEF_DECISIONS_SECTION}": the owner's fixed rule${missing.length > 1 ? 's' : ''} ${missing.join(', ')} ` +
+      `${missing.length > 1 ? 'are' : 'is'} missing (neither with ${missing.length > 1 ? 'their' : 'its'} mark "${missing[0]} ·" nor declared "does not apply"). ${howToFix}`);
+  }
+  return failures;
+}
+
+/* ---- THE PROOF NOBODY TYPES
+ * `validate` looked at whether the proof was WRITTEN in the receipt: "`npm test` → 42 OK" without having run
+ * anything went through. Now the gate is run by `scripts/prove.js` —a separate program: this script is the hook, and
+ * it still runs nobody's commands—, which notes the code it exited with and what the folder contained. Here it is
+ * compared. The brief ORDERS it in "## Skills and tools you HAVE to use", or declares
+ * "prove — does not apply: <reason>": whether a lane touches code cannot be read from the text, so it is DECLARED. */
+const BRIEF_SKILLS_SECTION = 'Skills and tools you HAVE to use';
+const RE_PROVE_COMMAND = /^\s*(?:\$\s+)?(?:node\s+)?(?:"[^"]*prove\.js"|'[^']*prove\.js'|[^\s"'`]*prove\.js)\s+--lane\s+T(?:\d+[\w-]*|<n>)\s+--command\s+(?:"[^"]|'[^']|[^\s"'])/;
+
+/** The order `[node] …prove.js --lane T<n> --command "…"` of this line, or `null`. It has to START a piece of code
+ *  (`…`) or the line (after the bullet or a `$ `), be whole —without a lane or without a command, `prove.js` runs
+ *  nothing— and not be on a line that forbids it. A sentence that only mentions it is not the order. */
+function proveCommand(l) {
+  const t = String(l || '');
+  if (t.indexOf('prove.js') < 0) return null;
+  const body = itemBody(t);
+  if (/^(?:No|Never|Do\s+not|Don['’]t|Without|Avoid|Instead\s+of)\b/i.test(body) ||
+    /\b(?:do\s+not|don['’]t|never|cannot|can['’]t|must\s+not|should\s+not|no\s+need\s+to)\s+(?:run|launch|execute|use|call)\b/i.test(t)) return null;
+  const pieces = [];
+  const re = /`([^`]+)`/g;
+  for (let m = re.exec(t); m; m = re.exec(t)) pieces.push(m[1]);
+  const order = pieces.concat([body]).find((c) => RE_PROVE_COMMAND.test(c));
+  return order === undefined ? null : order;
+}
+
+/** The line `prove — does not apply: <reason>`: `{reason}` if it is well written, `{broken: line}` if it says "does
+ *  not apply" without a reason or in another form, `null` if there is none. The template's gap ("<reason>") is not a
+ *  reason. Only outside a code fence, and with `prove` at the start of the item, like the fixed rules. */
+function proveDeclaration(section) {
+  let broken = null;
+  for (const l of linesOutsideFence(section)) {
+    const body = itemBody(l).replace(/^[*_`]+/, '');
+    if (!/^prove(?![\w-])/.test(body)) continue;
+    const m = /^prove[*_`]*\s*[—–-]\s*[*_`]{0,2}does\s+not\s+apply\s*:(.*)$/i.exec(body);
+    const reason = m ? m[1].trim() : '';
+    if (/[\p{L}\p{N}]/u.test(reason) && !/^[*_`]*<[^>]*>[*_`]*$/.test(reason)) return { reason };
+    if (broken === null && /does\s+not\s+apply/i.test(body)) broken = l.trim();
+  }
+  return broken === null ? null : { broken };
+}
+
+/** What is wrong with how the brief orders the gate to be proved (empty list if it is fine). The order also counts
+ *  inside a code fence of the section, where a command belongs; the declaration does not. */
+function proveFailures(text) {
+  const field = `field "## ${BRIEF_SKILLS_SECTION}"`;
+  const forms = 'The two valid forms, paste one:\n    ' +
+    `- \`node "${path.join(SCRIPTS_DIR, 'prove.js').replace(/\\/g, '/')}" --lane T<n> --command "<your gate>"\`\n    - prove — does not apply: <reason>`;
+  const outside = briefSection(linesOutsideFence(text).join('\n'), BRIEF_SKILLS_SECTION);
+  if (outside === null) {
+    return [`${field}: MISSING, and it is where the brief says how the gate is proved. Fix: copy that heading from references/brief-template.md, exactly, with "## " in front. ${forms}`];
+  }
+  if (String(briefSection(text, BRIEF_SKILLS_SECTION) || '').split('\n').some((l) => proveCommand(l) !== null)) return [];
+  const declared = proveDeclaration(outside);
+  if (declared && declared.reason) return [];
+  return [declared
+    ? `${field}: the way out of \`prove\` is badly written ("${declared.broken.slice(0, 70)}"). Exact fix: "prove — does not apply: <reason>", with the reason after the colon. ${forms}`
+    : `${field}: it does not order the gate to be run with \`prove.js\`, so the receipt could take as run a proof that never ran; ` +
+      `a sentence that only mentions it does not count. ${forms}`];
+}
+
+/** Where the proofs are left: next to the ledger, shared by every worktree. */
+function proofsFolder(dir) {
+  const common = gitCommonDir(cwdUsable(dir));
+  return common === null ? null : path.join(common, 'orchestrator-proofs');
+}
+
+/** What IS in a working folder: `Map(path → git's sha of its content)`, with what is uncommitted and what is new and
+ *  untracked (not what git ignores). It is the CONTENT and not the commit on purpose: proving and then committing the
+ *  same thing is not a change, and making somebody repeat a half-hour suite over that would be a false red. It only
+ *  reads. `null` if git does not answer (with one minute per command: only the CLI runs this, and with the machine
+ *  loaded the usual 3 s are not enough in a big repo). */
+function folderContents(root) {
+  const o = { noBudget: true, limit: 60000, noTrim: true, maxBuffer: 64 * 1024 * 1024 };
+  const index = git(['ls-files', '-s', '-z'], root, o);
+  const touched = git(['ls-files', '-z', '-m', '-o', '--exclude-standard'], root, o);
+  if (index === null || touched === null) return null;
+  const there = new Map();
+  for (const l of index.split('\0')) {
+    const m = /^\d+ ([0-9a-f]+) \d\t([\s\S]+)$/.exec(l);
+    if (m) there.set(m[2], m[1]);
+  }
+  // What differs from the index is read from disk; `hash-object` applies the same filters as `git add` (line
+  // endings), so the sha is the one it will have once committed.
+  const onDisk = [];
+  for (const q of new Set(touched.split('\0').filter(Boolean))) {
+    const p = q.replace(/\/$/, '');   // a loose repository inside this one comes out as `lib/`
+    const abs = path.join(root, p);
+    let st = null;
+    try { st = fs.lstatSync(abs); } catch (_) { /* deleted */ }
+    if (st && st.isFile() && !/[\r\n]/.test(p)) { onDisk.push(p); continue; }
+    // The odd ones, one by one and the way git keeps them: a link is its target, and a repository inside, its commit.
+    const sha = !st ? ''
+      : st.isSymbolicLink() ? git(['hash-object', '--stdin'], root, Object.assign({ input: fs.readlinkSync(abs) }, o))
+        : st.isFile() ? git(['hash-object', '--', p], root, o)
+          : fs.existsSync(path.join(abs, '.git')) ? git(['rev-parse', 'HEAD'], abs, o) || 'no commits' : '';
+    if (sha === null) return null;
+    if (sha) there.set(p, sha.trim()); else there.delete(p);
+  }
+  if (onDisk.length) {
+    const shas = git(['hash-object', '--stdin-paths'], root, Object.assign({ input: onDisk.join('\n') + '\n' }, o));
+    const list = shas === null ? [] : shas.trim().split(/\s+/);
+    if (list.length !== onDisk.length) return null;
+    onDisk.forEach((p, i) => there.set(p, list[i]));
+  }
+  return there;
+}
+
+/** The trace `prove.js` left for a lane: `{path, trace, before, output}` or `{path, error}`. */
+function readProof(dir, lane) {
+  const base = proofsFolder(dir);
+  if (base === null) return { path: dir, error: 'it is not in a git repository' };
+  const file = path.join(base, `${lane}.json`);
+  try {
+    const trace = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const before = new Map(JSON.parse(fs.readFileSync(path.join(base, path.basename(trace.files)), 'utf8')));
+    if (typeof trace.command !== 'string' || typeof trace.folder !== 'string' || !('exit' in trace)) throw new Error('incomplete');
+    const output = path.join(base, path.basename(String(trace.output)));
+    if (!fs.statSync(output).isFile()) throw new Error('no output');   // it is what whoever verifies opens
+    return { path: file, trace, before, output };
+  } catch (e) {
+    return { path: file, error: e && e.code === 'ENOENT' ? (e.path === file ? 'it does not exist' : `${path.basename(String(e.path))} is missing`) : 'it cannot be read: `prove.js` writes it, nobody types it' };
+  }
+}
+
+/** The folder where the branch `branch` lives now (a worktree can be moved elsewhere), or `null`. */
+function worktreeOfBranch(cwd, branch) {
+  const list = String(git(['worktree', 'list', '--porcelain'], cwd, { noBudget: true }) || '');
+  const its = list.split(/\r?\n\r?\n/).map((b) => b.split(/\r?\n/)).find((b) => b.includes(`branch refs/heads/${branch}`));
+  const dir = its ? its[0].replace(/^worktree /, '') : null;
+  return dir !== null && fs.existsSync(dir) ? dir : null;
+}
+
+/** What `validate --receipt` says about the lane's proof: `{failures, warnings, line}`.
+ *  `state` is the receipt's STATE line; `delivered`, its FILES CHANGED; `papers`, the paths of the receipt and of the
+ *  brief, which are written after proving. */
+function gradeProof(brief, cwd, lane, state, delivered, papers) {
+  const out = { failures: [], warnings: [], line: null };
+  const section = briefSection(brief, BRIEF_SKILLS_SECTION);
+  if (section === null) return out;
+  const order = section.split('\n').map(proveCommand).find(Boolean);
+  if (!order) {
+    const declared = proveDeclaration(briefSection(linesOutsideFence(brief).join('\n'), BRIEF_SKILLS_SECTION));
+    // A brief from before this existed is not rejected over something it did not ask for: it is said who claims it.
+    if (!declared || !declared.reason) out.warnings.push('the brief did not order the gate to be run with `prove.js`: that the proof ran is what the lane says, not the machine. Open it yourself');
+    return out;
+  }
+  const written = dispatchFolder(brief);
+  const folder = written && fs.existsSync(written) ? written : null;   // already removed: there is nothing to compare with
+  const root = workRoot(cwdUsable(folder || cwd)) || cwd;
+  // Only whoever says it delivers is REJECTED; a BLOCKED lane may not have got as far as proving.
+  const serious = (txt) => (/^READY/i.test(state) ? out.failures : out.warnings).push(txt);
+  const p = readProof(root, lane);
+  if (p.error) {
+    serious(`there is no trace of the proof having run (${p.path}: ${p.error}). From the lane's folder, with the code exactly as it is handed over: ${order}`);
+    return out;
+  }
+  const t = p.trace;
+  const exited = t.exit === null ? t.signal : t.exit;
+  out.line = `PROOF: \`${t.command}\` exited with ${exited} (${t.end}, commit ${String(t.commit || 'none').slice(0, 7)}). Whole output: ${p.output}`;
+  // Where what was proved lives NOW: `git worktree move` changes the folder, not the branch. `null`: already removed.
+  const alive = fs.existsSync(t.folder) ? t.folder : worktreeOfBranch(root, t.branch);
+  if (folder && !sameFolder(alive || t.folder, root)) {
+    serious(`the proof ran in another folder (${t.folder}) and the lane's is ${root}: what was proved is not what it hands over`);
+    return out;
+  }
+  if (t.exit !== 0) {
+    const txt = `the gate exited with ${exited}: \`${t.command}\`, output in ${p.output}`;
+    if (/^READY\W*$/i.test(state)) out.failures.push(`${txt}. A READY receipt cannot carry the gate in red: fix it, or declare READY WITH DEVIATIONS and say why`);
+    else out.warnings.push(txt);
+  }
+  // The brief's command against the one that ran, regardless of quotes and spaces. It is warned about, not rejected: a
+  // lane may have to change a port. With the template's `<…>` gap there is nothing to compare.
+  const plain = (s) => String(s).replace(/["'`\\]/g, '').replace(/\s+/g, ' ').trim();
+  const asked = (/--command\s+(["'])(.*)\1/.exec(order) || [])[2];
+  if (asked && !/<[^>]*>/.test(asked) && plain(asked) !== plain(t.command)) out.warnings.push(`the brief orders \`${asked}\` and \`prove.js\` ran \`${t.command}\`: look at whether it proves the same`);
+  const blind = 'I did NOT check whether the code changed after the proof';
+  if (alive === null) { out.warnings.push(`the folder where it was proved is no longer there (${t.folder}): ${blind}`); return out; }
+  const before = p.before, now = folderContents(alive);
+  if (now === null) { serious(`git could not tell me what is in ${alive} now: ${blind}`); return out; }   // a READY does not go through blind
+  const changed = [...new Set([...before.keys(), ...now.keys()])].filter((q) => before.get(q) !== now.get(q)).sort((a, b) => (a < b ? -1 : 1));
+  // The orchestration's own papers are written AFTER proving, and that is normal.
+  const own = papers.map((x) => path.relative(realPathOf(alive), realPathOf(x)));
+  const count = changed.filter((q) => !/^\.orchestrator\//.test(q) && !own.some((x) => samePath(x, q)));
+  // Only the code THIS lane hands over is a reason to REJECT: in a shared folder, another lane's is not its own.
+  const code = count.filter((q) => !RE_DOCUMENT.test(q) && delivered.some((e) => (/^\.\.\.\//.test(e) ? matchesAbbreviated(e, q) : samePath(e, q))));
+  const list = (qs) => qs.slice(0, 5).join(', ') + (qs.length > 5 ? ` and ${qs.length - 5} more` : '');
+  if (code.length) serious(`the code changed after the proof (${list(code)}): what is handed over is not what was proved. Run again ${order}`);
+  const rest = count.filter((q) => !code.includes(q));
+  if (rest.length) out.warnings.push(`after the proof, ${list(rest)} changed too: a document, or a file the receipt does not name`);
+  return out;
+}
+
 /** Grades a BRIEF against the contract. `{failures, warnings}`.
  *  `options.reused` = that terminal was already dispatched another brief before. */
 function validateBrief(brief, cwd, options) {
@@ -11979,6 +12554,24 @@ function validateBrief(brief, cwd, options) {
         'the "STOPPED · reason…" line and the sending by SendMessage to the orchestrator' +
         (!hasStopped && canon ? `. The block to paste, as is:\n    ${canon.line}` : ''));
     }
+  }
+
+  // 1-ter. THE OWNER'S FIXED RULES: F1 · F2 · F3 in
+  // "## Decisions already made", or declared "does not apply" with a reason. It applies to
+  // EVERY brief (see `fixedRulesFailures`).
+  failures.push(...fixedRulesFailures(text));
+
+  // 1-quater. THE GATE IS RUN BY `prove.js` (see `proveFailures`).
+  failures.push(...proveFailures(text));
+
+  // 1-quinquies. THE SECTIONS `review --brief` READS, with text: absent or empty, `review` answers "INCOMPLETE BRIEF"
+  // and launches nothing. An absent one that another step already demands (the list above, or the fixed rules) is not repeated.
+  for (const n of REVIEW_BRIEF_SECTIONS) {
+    const s = briefSection(text, n);
+    if (s !== null && String(s).trim()) continue;
+    if (s === null && (BRIEF_SECTIONS.includes(n) || n === BRIEF_DECISIONS_SECTION)) continue;
+    failures.push(`field "## ${n}": ${s === null ? 'MISSING' : 'it is EMPTY'}, and \`review --brief\` needs it (without it, it launches nothing: ` +
+      '"INCOMPLETE BRIEF"). Fix: copy that heading from references/brief-template.md, exactly, with "## " in front, and write its content below');
   }
 
   // 2. "Lane size", with NORMAL or BIG. Without it, the lane lead does not know
@@ -12653,8 +13246,10 @@ function warnNoProgram() {
  *    is born; it covers the copy that keeps an old date). The folder accumulates
  *    those of all the batches, and the brief of three programs ago whose receipt was
  *    archived is not a live lane.
- *  - Receipt = `.orchestrator/receipts/T<n>.md` in that SAME folder, exact name.
- *    A receipt that stayed in the lane's worktree has not arrived.
+ *  - Receipt = `.orchestrator/receipts/T<n>.md` in that SAME folder, or the one with
+ *    the SAME name as its brief (`briefs/T15-table.md` → `receipts/T15-table.md`). A
+ *    `T<n>-draft.md` about something else does not count. A receipt that stayed in the
+ *    lane's worktree has not arrived.
  *  It returns the `T<n>` with no receipt, sorted. If the briefs folder exists
  *  but cannot be read, it says so as one more lane: not being able to look is not
  *  "nothing open". */
@@ -12666,15 +13261,19 @@ function lanesWithoutReceipt(L, ledgerPathL) {
   try { names = fs.readdirSync(briefsDir); }
   catch (e) { return (e && e.code === 'ENOENT') ? [] : ['(I could not read .orchestrator/briefs)']; }
   const receipts = new Set();
+  // Receipts with a topic, by their name in lowercase: they only deliver the brief with the same name.
+  const receiptsWithTopic = new Set();
   try {
     for (const n of fs.readdirSync(receiptsDir)) {
       const m = /^T(\d+)\.md$/i.exec(n);
-      if (!m) continue;
+      if (!m && !/^T\d+-[^\\/]*\.md$/i.test(n)) continue;
       // A receipt is a FILE. A folder or a broken link called "T9.md" delivers
       // nothing (Codex r2 of T46, HIGH). If it cannot be looked at, it does not count.
       let isFile = false;
       try { isFile = fs.statSync(path.join(receiptsDir, n)).isFile(); } catch (_) { isFile = false; }
-      if (isFile) receipts.add('T' + Number(m[1]));
+      if (!isFile) continue;
+      if (m) receipts.add('T' + Number(m[1]));
+      else receiptsWithTopic.add(n.toLowerCase());
     }
   } catch (_) { /* with no receipts folder: none has arrived */ }
   const since = Date.parse(L.created_at || L.started_at || '');
@@ -12684,7 +13283,7 @@ function lanesWithoutReceipt(L, ledgerPathL) {
     const m = /^T(\d+)-[^\\/]*\.md$/i.exec(n);
     if (!m) continue;
     const t = 'T' + Number(m[1]);
-    if (receipts.has(t)) continue;
+    if (receipts.has(t) || receiptsWithTopic.has(n.toLowerCase())) continue;
     let st;
     try { st = fs.statSync(path.join(briefsDir, n)); }
     catch (e) {
@@ -13523,6 +14122,22 @@ function cliMode(argv) {
 
     const failures = [];
     const warnings = []; // they are always printed, they do not reject: what could NOT be checked is said
+    let proofLine = null; // which gate `prove.js` ran and where its output is
+    // The check of CHANGED FILES (`git status` below, the specs
+    // map) looks at the tree of the `cwd`. If the receipt lives in ANOTHER git root (validating the receipt of a
+    // worktree from the live folder), the check looks at the wrong tree: it WARNS, it does not block.
+    // The two roots come from disk (`workRoot`, the same climb as `git rev-parse
+    // --show-toplevel`, without launching processes); if either is not known, no opinion is given.
+    {
+      const receiptRoot = workRoot(path.dirname(path.resolve(cwd, receiptPath)));
+      const cwdRoot = workRoot(cwd);
+      if (receiptRoot && cwdRoot && !sameFolder(receiptRoot, cwdRoot)) {
+        // The LITERAL `cwd` is printed and, in brackets, its git root: from a subfolder, the two things are different.
+        const cwdLiteral = path.resolve(cwd);
+        warnings.push(`you are validating from ${cwdLiteral} (git root ${cwdRoot}) and the receipt lives in ${receiptRoot}; ` +
+          `the CHANGED FILES check is done on ${cwdLiteral} (run \`validate\` from the lane's worktree)`);
+      }
+    }
     // 1. every fixed heading present. A missing heading is failure #1 and the
     // content checks do NOT run over guessed prose.
     const missing = RECEIPT_SECTIONS.filter((s) => sectionOf(receipt, s) === null);
@@ -13671,6 +14286,13 @@ function cliMode(argv) {
         failures.push('FILES CHANGED carries no `git diff --stat` lines: paste the literal output, never from memory');
       } else if (!/\d+\s+files?\s+changed/i.test(filesSection || '')) {
         failures.push('FILES CHANGED does not carry the summary line of `git diff --stat` ("N file(s) changed..."): it does not look like a real diff, paste the whole output');
+      }
+      // THE PROOF RAN, AND ON THIS CODE: see `gradeProof`.
+      {
+        const state = (sectionOf(receipt, 'STATE') || '').split('\n').map((l) => l.trim()).find((l) => /^(READY|BLOCKED)/i.test(l)) || '';
+        const p = gradeProof(brief, cwd, lane, state, [...changed, ...nameStatus],
+          [receiptPath, briefArg].map((x) => path.resolve(cwd, x)));
+        failures.push(...p.failures); warnings.push(...p.warnings); proofLine = p.line;
       }
       // 3-bis. WHOEVER MAKES THE MESS CLEANS IT (the owner, 2026-09-16: "the orchestrator
       // is the one doing the cleaning up after its employees' work... or the same
@@ -13917,6 +14539,7 @@ function cliMode(argv) {
     // the warnings — what could NOT be checked — go afterwards, but they always go.
     if (!failures.length) {
       process.stdout.write(`OK — the receipt of lane ${lane} fits its brief mechanically. Now open the evidence: it is [D] until you do.\n`);
+      if (proofLine) process.stdout.write(proofLine + '\n');
       for (const a of warnings) process.stdout.write(`WARNING: ${a}\n`);
       // THE NEXT STEP IS STORED, because the one who needs it is not whoever runs
       // `validate` right now: it is the orchestrator when it looks at `status` and
@@ -14407,7 +15030,7 @@ function cliMode(argv) {
       // enough: a brief with only "What you do" accredited "received the brief"
       // without the yardstick it is measured with. "Empty" = no line with text
       // between its heading and the next `##`: it counts the same as absent.
-      const sections = ['What you do — and what you do NOT', 'Decisions already made', 'You are done when']
+      const sections = REVIEW_BRIEF_SECTIONS   // the same list `validate --brief` demands
         .map((nm) => ({ nm, s: briefSection(briefText, nm) }));
       const missing = sections.filter((x) => x.s === null || !String(x.s).trim()).map((x) => `«${x.nm}»`);
       if (missing.length) {
@@ -14432,8 +15055,7 @@ function cliMode(argv) {
     // "Outside the repo" means outside what `git diff` looks at: the git-common-dir
     // (`.git/...`) is inside the folder but NEVER in the diff, and it is precisely
     // the default place, next to the ledger.
-    const n = (x) => (CASE_INSENSITIVE_FS ? path.resolve(x).toLowerCase() : path.resolve(x));
-    const under = (q, base) => n(q) === n(base) || n(q).startsWith(n(base) + path.sep);
+    const under = (q, base) => sameAbsPath(q, base) || keyOfPath(q).startsWith(keyOfPath(base) + path.sep);
     const insideRepo = (q) => under(q, root) && !(gitc && under(q, gitc));
     if (insideRepo(out)) {
       process.stdout.write(`The review's output (${out}) falls INSIDE the repo. It has to go outside: otherwise ` +
@@ -15223,7 +15845,7 @@ function cliMode(argv) {
             ? `Git permit (${scope}) NOT granted: ${cause}`
             : `Someone tried to grant the git permit (${scope}) without the owner typing it. It has NOT been granted.`,
           { scope, fresh_orders: fresh.length });
-        return { granted: false, fresh: fresh.length, cause };
+        return { granted: false, fresh: fresh.length, cause, ledger: p };
       }
       // IT IS CONSUMED: one key, one permit. Otherwise the same order would serve
       // to grant it again within the window.
@@ -15242,10 +15864,14 @@ function cliMode(argv) {
       return 1;
     }
     if (!r.granted) {
+      // SAY WHERE IT WAS LOOKED FOR. The hook notes the key in the ledger of the SESSION's repo, and here it is looked for
+      // in the one of the repo the COMMAND is run from; if they are not the same, the key fell into another ledger and
+      // this "I have not seen it" gave no clue at all. The ledger is only NAMED: other repos are not searched.
       process.stdout.write(
         `NOT GRANTED: only the owner gives this permit, by typing ${command}; an agent cannot give it to itself.\n` +
         `  I have not seen that key in the last ${HUMAN_ORDER_MS / 60000} minutes in this session.\n` +
-        `  Ask the owner to type ${command} in their terminal and run this again right away.\n`);
+        `  Ask the owner to type ${command} in their terminal and run this again right away.\n` +
+        `  I looked in the ledger ${r.ledger} (command run from ${cwd}); the key is noted in the repo where the session is.\n`);
       return 1;
     }
     process.stdout.write(
@@ -15717,6 +16343,11 @@ if (require.main !== module) {
     syncSkillPieces, hasSkillMark, SKILL_PARTS, skillFolder,
     heightsConfig, fragileNumber, airbagWarning, AIRBAG_WHY, AGENT_MARK,
     parsePsOrphans, psEtimeMs, CASE_INSENSITIVE_FS, orphanHookProcesses, warnOrphans, PS_MAC_BIN, PS_MAC_ARGS,
+    binInPath, // the installer looks for `git`, `gh`, `codex` and `node` the way the skill does
+    git, workRoot, proofsFolder, folderContents, // what `prove.js` uses
+    // The adversarial suite measures IN PROCESS that the reader of the fixed rules
+    // is linear (a line of thousands of spaces hung the earlier version).
+    itemBody, briefFixedRules, linesOutsideFence, proveCommand, proveDeclaration,
   };
 } else {
 let code = 0;
@@ -15736,5 +16367,11 @@ catch (e) {
 // exited with 0 even when it failed — a test incapable of failing. Found on
 // 2026-08-11 when the selftest itself started failing and kept saying it was fine.
 if (!IS_CLI && GLOBAL_MODE !== 'GATE') code = 0;
-process.exit(code);
+// NO `process.exit()`: on macOS what is written to a pipe goes out AFTERWARDS, and `process.exit()` threw away
+// whatever was left. Past 8,192 bytes the handoff sheet arrived cut short, without a word. With `exitCode` Node empties
+// the output and ends by itself; it does not hang, because everything here is synchronous (no timers, sockets or loose
+// children). And what happens AFTER `main()` does not change the code, as before: if the reader closes early
+// (`status | head -1`), Node throws an EPIPE that, without this line, would exit with 1 and a dump.
+process.on('uncaughtException', () => {});
+process.exitCode = code;
 }

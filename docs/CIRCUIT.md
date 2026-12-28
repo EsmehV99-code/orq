@@ -225,7 +225,7 @@ flowchart LR
 |---|---|---|---|
 | 1 | Brief gate | **Cuts**: it exits with an error and names the field and its fix | Subcommand `validate --brief`; `references/control-phase-1-and-2.md`, "How to drive it by hand" section, "You just wrote a brief" row |
 | 2 | Edit brake | **Really cuts, and it is the only warning from the program itself that blocks something today.** Denies writing or editing code to the terminal that loaded the skill — not to a lane's lead, who does edit | Gate `orchestrator_builds`; turned on in `orchestrator.config.json`; the key is the subcommand `allow-edit`, with your order; `references/control-phase-1-and-2.md`, "What will BLOCK in phase 2" section, `orchestrator_builds` row |
-| 3 | Receipt gate | **Cuts**: the receipt goes back with nobody reading its prose. Typical failure: long prose before the proof command (40 characters are tolerated, no more) | Subcommand `validate --receipt`; `references/receipt-template.md` ("The marker rule") |
+| 3 | Receipt gate | **Cuts**: the receipt goes back with nobody reading its prose. Typical failure: long prose before the proof command (40 characters are tolerated, no more). A READY without the trace of `prove.js`, with the gate in red or with the code changed after proving does not get through either | Subcommand `validate --receipt`; `references/receipt-template.md` ("The marker rule"); `scripts/prove.js` |
 | 4 | Split-plan gate | **Cuts**: a big lane that says "0 subagents" with no explanation, or with no plan written before the code, gets rejected | Subcommand `validate --receipt`; `references/control-phase-1-and-2.md`, "How to drive it by hand" section, "The receipt of a BIG lane arrives" row; `references/mini-orchestrator.md`, "STEP A" |
 | 5 | Ownerless-trash gate | **Cuts**: new files the receipt does not name bring it down. Whoever makes the mess cleans it up | Subcommand `validate --receipt` |
 | 6 | Second-reviewer gate (optional) | **Cuts**, if you use one: it blocks saving to history if the change has no recorded review. And `review --help` launches nothing: with an orchestration running it prints the options; without one, it says there is none | your own review gate, if you have one (it lives outside this skill; orq works without it); `review --help` in `scripts/orchestrator-control.js` (the `review` subcommand) |
@@ -300,7 +300,7 @@ running at the same time, without touching each other.)*
 | What happens on its own | The exact detail | Where it lives |
 |---|---|---|
 | Memory at half | At **500,000** tokens it warns that same terminal: "write your note now" | `orchestrator.config.json` (`warn_tokens`); gate `own_load` |
-| Memory nearly full | At **600,000** it summarizes itself. The whole window is 1,000,000, i.e. 100% | `orchestrator.config.json` (`airbag_tokens`); `autoCompactWindow` in `settings.json` |
+| Memory nearly full | At **600,000** it summarizes itself. The whole window is 1,000,000 (`model_window_tokens`), i.e. 100% | `orchestrator.config.json` (`airbag_tokens`); `autoCompactWindow` in `settings.json` |
 | The same terminal keeps going | On returning from summarizing itself, the first thing it receives is its own note. **Nobody closes or relaunches terminals** | `<repo root>/.orchestrator/handovers/`; gate `lane_handoff` |
 | On the third time | A new, complete brief, to that same terminal | `orchestrator.config.json` (`compactions_per_brief`) |
 | When done, it cleans up its own mess | The receipt has to say "Temporaries deleted: yes" with the list. A "no" gets sent back | `references/receipt-template.md` |

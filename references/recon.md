@@ -102,6 +102,11 @@ Measure and write down, because it is going to decide the pace of the whole prog
 ### 1.7 Who integrates and in what order
 - Who may merge. **Never a lane; the orchestrator, only with the owner's recorded permit (`/orq-merge-permit`).**
 - How proposals are serialized and what puts them in conflict.
+- The open PR that no lane claims is noted "origin: bot/unknown".
+- **Before dispatching, for each issue that goes to a lane, check whether somebody already has it:** `gh pr list
+  --search "<no.>"`, `git branch -r | grep <no.>` (remote branches with the number) and `status` (another lane
+  of the program). If something shows up, the brief names it in "Who else is working right now". *(Measured
+  failure: a whole lane was thrown away because another process was already doing it.)*
 
 ### 1.8 Where the specs live, and the code → spec map
 
@@ -127,6 +132,7 @@ A hook does not see concepts: it sees files. That is why every orchestrated repo
   lane has to update, or `- none`, or `- <spec> — no change: <reason>` when the owner approved a
   change that does not touch what the spec describes. **That is the trace of their authorization**: the
   hook does not read minds, it reads the brief.
+- **The list of specs of each brief is closed here, complete.**
 - While the lane works, the hook warns once per required spec; on closing, **`validate` rejects the
   receipt** whose diff touches mapped code without bringing its spec. How it does it, in
   `references/control-phase-1-and-2.md` (gate `spec_stale`).

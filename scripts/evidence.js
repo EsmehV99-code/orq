@@ -49,10 +49,12 @@
  *   --where       writes NOTHING. It looks at the target repo and answers with the exit code to
  *                 "can I put the evidence in the repo?": 0 = "at the repo" (the default branch is NOT
  *                 protected —`gh api repos/{owner}/{repo}/branches/<branch>/protection`:
- *                 404 = not protected, 200 = protected— AND docs/DECISIONES.md and
- *                 docs/PENDIENTE.md exist); 3 = "local only", with the reason in one line. With no `gh`,
- *                 no remote or with any error that is not a clean 404, it CANNOT be known and it is
- *                 treated as protected (the safe side).
+ *                 404 = not protected, 200 = protected, and the 403 "Upgrade to GitHub Pro or make
+ *                 this repository public" = not protected, because in a private repo without Pro
+ *                 branch protection DOES NOT EXIST— AND
+ *                 docs/DECISIONES.md and docs/PENDIENTE.md exist); 3 = "local only", with the reason in one
+ *                 line. With no `gh`, no remote or with any other error (any other 403
+ *                 included), it CANNOT be known and it is treated as protected (the safe side).
  *   --local-only  copies the same as always, with the same SUMMARY and the same codes 0/1/2,
  *                 but to `<target>/.orchestrator/evidence-batch/<lane>/` (a folder that is not
  *                 versioned and does not demand a commit) and NEVER to `docs/evidence/`. The new
@@ -209,6 +211,18 @@ function decideWhere(target) {
   if (/\(HTTP 404\)$/.test(r.err)) {
     return { repo: true, reason: `the default branch (${branch}) is not protected and docs/DECISIONES.md and docs/PENDIENTE.md exist` };
   }
+  // A PRIVATE repo without GitHub Pro answers 403 with "Upgrade to GitHub Pro
+  // or make this repository public…": branch protection DOES NOT EXIST on that plan, that is, the branch is NOT
+  // protected (measured: `gh: Upgrade to GitHub Pro or make this repository public to
+  // enable this feature. (HTTP 403)`, the last line of stderr). Same rigour as the 404: that phrase on the
+  // LAST line, and the WHOLE line has to be that answer (with or without the `gh: ` prefix), nothing before or
+  // after except "(HTTP 403)": neither half the phrase nor another error glued on.
+  // And the WHOLE stderr is that line (anchor `^`, no `m`): another error on an earlier line → "I cannot know"
+  // (the real gh writes a single line to stderr, measured).
+  // Any other 403 (no permissions, token) is still "I cannot know".
+  if (/^(?:gh: )?Upgrade to GitHub Pro or make this repository public to enable this feature\.? \(HTTP 403\)$/.test(r.err)) {
+    return { repo: true, reason: `no branch protection: the repo's plan does not have it (gh: "Upgrade to GitHub Pro", HTTP 403), so ${branch} is not protected, and docs/DECISIONES.md and docs/PENDIENTE.md exist` };
+  }
   return { repo: false, reason: `no gh/remote: gh could not check the protection of ${branch} (${firstLine(r.err || r.out).slice(0, 120)}); it is treated as protected` };
 }
 
@@ -256,14 +270,19 @@ function planLane(id, a, codexOut) {
   const skipped = [];
 
   const briefDir = path.join(orch, 'briefs');
+  let briefs = [];
   if (isDir(briefDir)) {
     const re = new RegExp(`^${id}(-[^/\\\\]*)?\\.md$`);
-    const briefs = fs.readdirSync(briefDir).filter((n) => re.test(n) && fs.lstatSync(path.join(briefDir, n)).isFile()).sort();
+    briefs = fs.readdirSync(briefDir).filter((n) => re.test(n) && fs.lstatSync(path.join(briefDir, n)).isFile()).sort();
     // There is almost always one. If there were two, the second does not overwrite the first.
     briefs.forEach((n, i) => copies.push({ rel: i === 0 ? 'brief.md' : `brief-${n}`, abs: path.join(briefDir, n) }));
   }
-  const receipt = path.join(orch, 'receipts', `${id}.md`);
-  if (fs.existsSync(receipt) && fs.lstatSync(receipt).isFile()) copies.push({ rel: 'receipt.md', abs: receipt });
+  // Receipt: `T<n>.md`, or the one with the SAME name as its brief (`T15-table.md`, as `close` accepts it). A
+  // `T<n>-draft.md` about something else is not the receipt.
+  const receipts = [`${id}.md`, ...briefs.filter((n) => n !== `${id}.md`)]
+    .map((n) => path.join(orch, 'receipts', n))
+    .filter((p) => fs.existsSync(p) && fs.lstatSync(p).isFile());
+  receipts.forEach((p, i) => copies.push({ rel: i === 0 ? 'receipt.md' : `receipt-${path.basename(p)}`, abs: p }));
 
   if (codexOut) {
     const names = fs.readdirSync(codexOut).sort();
@@ -441,5 +460,11 @@ function main(argv) {
   return withMaterial > 0 ? 0 : 2;
 }
 
-if (require.main === module) process.exit(main(process.argv.slice(2)));
+if (require.main === module) {
+  // No `process.exit()`: on macOS it cut the output through a pipe (the why of both lines, at the end of
+  // orchestrator-control.js).
+  const code = main(process.argv.slice(2));
+  process.on('uncaughtException', () => {});
+  process.exitCode = code;
+}
 module.exports = { main, CAP };

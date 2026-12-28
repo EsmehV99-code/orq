@@ -31,6 +31,7 @@ import path from 'node:path';
 // `~/.claude/skills/orq`): without it, a lane would see the green of the wrong
 // script, not the candidate's. (T1, 21-09.)
 const HOOK = process.env.ORQ_HOOK || fileURLToPath(new URL('../scripts/orchestrator-control.js', import.meta.url));
+if (!fs.existsSync(HOOK)) { console.error(`I CANNOT TEST: ${HOOK} does not exist${process.env.ORQ_HOOK ? ' (ORQ_HOOK says so)' : ''}`); process.exit(1); }
 let ok = 0, bad = 0;
 
 // The TOY settings folder the whole suite uses (see the comment on `fire`). It
@@ -1945,13 +1946,106 @@ const m9 = path.join(root, 'm9.js');
 // The WARNING threshold (the half-height mark) set to an impossible value: it keeps
 // measuring the same, but nobody ever crosses. (This used to patch `THRESHOLD_CACHE`;
 // since the two heights the threshold comes out of `heights()`.)
-const thresholdPatch = 'function loadThreshold() { return Math.min(1, heights().warn / MODEL_WINDOW); }';
+const thresholdPatch = 'function loadThreshold() { return Math.min(1, heights().warn / modelWindow()); }';
 assert('preparation of mutant 9: the threshold to break exists exactly like that in the source',
   source.includes(thresholdPatch));
 fs.writeFileSync(m9, source.replace(thresholdPatch, 'function loadThreshold() { return 9.99; }'));
 const mut9 = measureLoad(m9);
 assert('the mutant with an impossible ceiling STOPS warning (but keeps measuring)',
   mut9.ran && mut9.tokens === TOK_FULL && mut9.alerts === 0, JSON.stringify(mut9));
+
+// (g-bis) T3 (1.3.0): THE MODEL WINDOW IS READ, not hard-wired. `model_window_tokens`
+// in orchestrator.config.json is what 100 % means. With a 200k model and the heights
+// set to fit (100k/120k), a terminal at 110,000 tokens is at 55 %, not at 11 % of a
+// million nobody has: the half-height warning fires and the board says 55 %.
+const winConfig = (name, obj) => {
+  const p = path.join(root, `orchestrator.config.window-${name}.json`);
+  fs.writeFileSync(p, JSON.stringify(obj));
+  return p;
+};
+const WIN_HEIGHTS = { warn_tokens: 100000, airbag_tokens: 120000 };
+const WIN_200K = winConfig('200k', { model_window_tokens: 200000, ...WIN_HEIGHTS });
+// A settings.json whose airbag FITS in 200k: the ceiling the hook falls back to when
+// the config's heights do not fit inside the window.
+const winSettings = path.join(root, 'conf-window');
+fs.mkdirSync(winSettings, { recursive: true });
+fs.writeFileSync(path.join(winSettings, 'settings.json'), JSON.stringify({ autoCompactWindow: 150000 }));
+const trWin110 = transcript('win-110k', { input_tokens: 110000 });
+const boardWith = (bin, cfg, conf = winSettings) => spawnSync('node', [bin, 'load'], {
+  cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 30000,
+  env: { ...process.env, ...ENV_WINDOW, ORCH_CONFIG: cfg, CLAUDE_CONFIG_DIR: conf },
+});
+const measureWindow = (bin, cfg, conf = winSettings) => {
+  hardClearState(repo);
+  const env = { ORCH_CONFIG: cfg, CLAUDE_CONFIG_DIR: conf };
+  const r0 = fireLoad({
+    hook_event_name: 'PreToolUse', tool_name: 'Skill', cwd: repo, session_id: 'du1a-owner-load',
+    tool_input: { skill: 'orq' },
+  }, bin, env);
+  const r1 = fireLoad({ hook_event_name: 'Stop', cwd: fullDir, session_id: 'wn3t-window-200k', transcript_path: trWin110 }, bin, env);
+  const b = boardWith(bin, cfg, conf);
+  const out = b.stdout || '';
+  return {
+    own: (r1.stdout.match(/Your terminal is at \d+ %/) || [null])[0],
+    header: out.split('\n')[0],
+    row: rowOf(out, 'wn3t-window-200k'),
+    ran: [r0, r1, { code: b.status, stderr: b.stderr }].every((r) => r.code === 0 &&
+      !/exception|Error|Cannot |is not a function|is not defined/i.test(r.stderr || '')),
+  };
+};
+const win200 = measureWindow(HOOK, WIN_200K);
+assert('(g-bis) T3: with `model_window_tokens` 200000 and heights 100k/120k, 110,000 tokens WARN at half height, at 55 %',
+  win200.ran && win200.own === 'Your terminal is at 55 %', JSON.stringify(win200));
+assert('  ...and the board reads 55 % over a 200000-token window (not 11 % over the million)',
+  /\b110000\s+55%/.test(win200.row) && /the model window \(200000 tokens\) is 100 %/.test(win200.header) &&
+  /your load ceiling is at 50 % \(two heights: warning 100k \(50 %\) - airbag 120k \(60 %\)\)/.test(win200.header),
+  JSON.stringify(win200));
+
+// Heights ABOVE the window (airbag 600k > 200k) are not a calibration: they are
+// ignored and the hook falls back to the settings.json ceiling, as it always did.
+const winOver = measureWindow(HOOK, winConfig('over', { model_window_tokens: 200000, warn_tokens: 500000, airbag_tokens: 600000 }));
+assert('  ...with heights ABOVE the window it falls back to the settings.json ceiling (150000 = 75 % of 200k), and 55 % does not warn',
+  winOver.ran && winOver.own === null && /the model window \(200000 tokens\) is 100 %/.test(winOver.header) &&
+  /your load ceiling is at 75 % \(autoCompactWindow 150000\)/.test(winOver.header) && /\b110000\s+55%/.test(winOver.row),
+  JSON.stringify(winOver));
+// ...and a settings.json airbag that does not fit in the window is not declared either
+const winOverBig = boardWith(HOOK, winConfig('over-big', { model_window_tokens: 200000, warn_tokens: 500000, airbag_tokens: 600000 }), loadConf);
+assert('  ...and if settings.json\'s airbag (550000) does not fit in the 200k window either, there is no declared ceiling',
+  winOverBig.status === 0 && /no declared ceiling/.test((winOverBig.stdout || '').split('\n')[0]),
+  (winOverBig.stdout || '').slice(0, 300));
+
+// Invalid values of the key: the window is the default 1,000,000 (and 110,000 is 11 %).
+// The ledger of the 200k run is reused: the % is computed when the board is drawn.
+measureWindow(HOOK, WIN_200K);
+for (const [label, v] of [['text "200000"', '200000'], ['0', 0], ['5000 (below 10,000)', 5000],
+  ['2e8 (above 100,000,000)', 2e8], ['1.5 (decimal)', 1.5], ['200000.5 (decimal inside the range)', 200000.5],
+  ['-200000 (negative)', -200000], ['missing (JSON.stringify drops an undefined key)', undefined]]) {
+  const b = boardWith(HOOK, winConfig('bad-' + String(v), { model_window_tokens: v, ...WIN_HEIGHTS }));
+  const out = b.stdout || '';
+  assert(`  ...an invalid \`model_window_tokens\` (${label}) gives the default window: 1000000 tokens, 110,000 = 11 %`,
+    b.status === 0 && /the model window \(1000000 tokens\) is 100 %/.test(out.split('\n')[0]) &&
+    /\b110000\s+11%/.test(rowOf(out, 'wn3t-window-200k')), out.slice(0, 300));
+}
+// ...and the two edges of the range ARE accepted (a legitimate value is not rejected)
+for (const v of [10000, 100000000]) {
+  const b = boardWith(HOOK, winConfig('edge-' + v, { model_window_tokens: v, ...WIN_HEIGHTS }));
+  assert(`  ...the edge ${v} IS accepted as the window`,
+    b.status === 0 && new RegExp(`the model window \\(${v} tokens\\) is 100 %`).test((b.stdout || '').split('\n')[0]),
+    (b.stdout || '').slice(0, 300));
+}
+
+// MUTANT: a `modelWindow()` that ignores the key (always the million) brings back the
+// 11 %: the 55 % assertion above goes RED.
+const mWin = path.join(root, 'm-window.js');
+// (It reads another key, so it still caches a window: the default, every time.)
+const windowPatch = '  const n = rawConfig().model_window_tokens;\n';
+assert('preparation of mutant m-window: the read of `model_window_tokens` exists exactly like that in the source',
+  source.includes(windowPatch));
+fs.writeFileSync(mWin, source.replace(windowPatch, '  const n = rawConfig().model_window_tokens_ignored;\n'));
+const mutWin = measureWindow(mWin, WIN_200K);
+assert('the mutant whose `modelWindow()` ignores the key reads 11 % again: the 55 % assertion is RED (but it keeps measuring)',
+  mutWin.ran && !/\b110000\s+55%/.test(mutWin.row) && /\b110000\s+11%/.test(mutWin.row) &&
+  mutWin.own === 'Your terminal is at 11 %', JSON.stringify(mutWin));
 
 const m10 = path.join(root, 'm10.js');
 fs.writeFileSync(m10, source.replace('checkDispatchLoad(L, p, content, input.session_id, f);', '/* mutated */'));
@@ -3677,9 +3771,24 @@ assert('(f) the load board shows the NAME of the linked terminal',
 /* ---------------- 26. `validate --brief`: the brief is checked BEFORE (point 2) */
 console.log('\n26. VALIDATE THE BRIEF BEFORE DISPATCHING IT');
 
+// Besides the contract, `validate --brief` demands that the gate be run by `prove.js`. Here "does not apply": otherwise
+// every toy READY receipt would be rejected for having no trace, and its test would be looking at something else. The
+// real order is tested in T62.
+const PROVE_OK = ['## Skills and tools you HAVE to use', '- prove — does not apply: toy brief'];
+// And «What you do», which is one of the three sections that `review --brief` reads (T63).
+const WHAT_YOU_DO_OK = ['## What you do — and what you do NOT', '- YES: what the test asks for. NO: anything else.'];
+
 const GOOD_BRIEF = [
   '# T9 — test lane', '',
   '## YOUR ROLE — read this before anything else', 'You are the lane lead of lane T9.', '',
+  // The owner's FIXED RULES: `validate --brief` demands
+  // F1 · F2 · F3 in "Decisions already made", or its declaration
+  // "F<n> — does not apply: <reason>". The tests of the check are in the T65 block.
+  '## Decisions already made — not re-litigated, not invented',
+  '- **F1 · Reproduce before fixing.** A test that FAILS today on `origin/main`; if it does not fail, STOPPED.',
+  '- **F2 · Test data ONLY through the screens.** Never via API or SQL.',
+  '- **F3 · What the owner sees before the merge.** If it is visible, before/after; if it is functionality, left open on their screen.', '',
+  ...PROVE_OK, '', ...WHAT_YOU_DO_OK, '',
   '## Lane size: **NORMAL**', '',
   '## Where you work', '- Git repo: the test one', `- Folder: ${repo}`, '',
   '## Your files (EXCLUSIVE)', '- `src/x.js`', '',
@@ -3740,7 +3849,8 @@ assert('(c) a mandatory section is missing: rejected, with the fix',
 // path under `AppData/Local/Temp` with the UUID of ONE particular session: as soon
 // as the temporary files are cleaned — or it is run on another machine — the test
 // failed for something that is not the code. `good-brief-T3.md` is the literal copy
-// of the `BRIEF-T3-two-heights.md` of 09-15. (Codex gpt-6-astra, round 3.)
+// of the `BRIEF-T3-two-heights.md` of 09-15 (Codex gpt-6-astra, round 3), plus the
+// three fixed rules F1 · F2 · F3.
 {
   const T3 = path.join(path.dirname(path.dirname(HOOK)), 'tests', 'fixtures', 'good-brief-T3.md');
   assert('(d) preparation: the real reference brief is versioned as a fixture',
@@ -6467,6 +6577,283 @@ console.log('\n45. HANDOVER MIGRATION — `.orchestrator/handovers`, and the sto
     rNoOld.code === 0 && !fs.existsSync(path.join(noOldDir, 'orchestrator-handovers')));
 }
 
+console.log('\n45b. HANDOVER MIGRATION — atomic claim: two hooks at once, an abandoned claim, a clash (Codex gpt-5.6-sol r11 on 1.2.0, MEDIUM)');
+{
+  // Each file is CLAIMED with a `rename` to `<name>.migrating-<pid>` before it is
+  // copied (scripts/orchestrator-control.js, `migrateOldHandovers`). What is checked
+  // here: two hooks migrating the same old folder at once lose nothing, duplicate
+  // nothing and leave no claim behind; a claim abandoned by a dead process is
+  // migrated under its original name; a live one is left alone; a clash at the
+  // target gives the file its original name back. And a MUTANT for each, because a
+  // check that cannot fail is decoration.
+  const { spawn } = await import('node:child_process');
+  const ev45b = (dir, sid) => ({
+    hook_event_name: 'PreToolUse', tool_name: 'Skill', cwd: dir, session_id: sid, tool_input: { skill: 'orq' },
+  });
+  // Two (or more) hooks launched AT ONCE with `spawn`, and waited for together.
+  const together45b = (jobs) => Promise.all(jobs.map(({ bin, env, payload }) => new Promise((resolve) => {
+    const c = spawn('node', [bin], {
+      cwd: repo, windowsHide: true,
+      env: { ...process.env, ORCH_CONFIG: NO_CONFIG, CLAUDE_CONFIG_DIR: TOY_SETTINGS, ...env },
+    });
+    let out = '', err = '';
+    c.stdout.on('data', (d) => { out += d; });
+    c.stderr.on('data', (d) => { err += d; });
+    const killer = setTimeout(() => { try { c.kill(); } catch { /* gone */ } }, 30000);
+    c.on('error', (e) => { clearTimeout(killer); resolve({ code: -1, out, err: String(e) }); });
+    c.on('close', (code) => { clearTimeout(killer); resolve({ code, out, err }); });
+    c.stdin.end(JSON.stringify(payload));
+  })));
+  // A fresh folder whose ledger(s) are ALREADY started (so the load under test is
+  // not the first one), and then the old folder with `files` in it.
+  const scene45b = (tag, ledgerNames, files) => {
+    const dir = fs.mkdtempSync(path.join(root, `orch-claim-${tag}-`));
+    const cfg = fs.mkdtempSync(path.join(root, `orch-cfg-claim-${tag}-`));
+    const ledgers = ledgerNames.map((n) => path.join(dir, n));
+    ledgers.forEach((lp, i) => fire(ev45b(dir, `t45b-${tag}-start-${i}`), HOOK, { ORCH_CONTROL_STATE: lp, CLAUDE_CONFIG_DIR: cfg }));
+    const oldDir = path.join(dir, 'orchestrator-handovers');
+    fs.mkdirSync(oldDir, { recursive: true });
+    for (const [n, body] of files) fs.writeFileSync(path.join(oldDir, n), body);
+    return { dir, cfg, ledgers, oldDir, newDir: path.join(dir, '.orchestrator', 'handovers') };
+  };
+  const envOf45b = (s, i = 0) => ({ ORCH_CONTROL_STATE: s.ledgers[i], CLAUDE_CONFIG_DIR: s.cfg });
+  const list45b = (dir) => { try { return fs.readdirSync(dir); } catch { return []; } };
+  const read45b = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } };
+  const claims45b = (s) => [...list45b(s.oldDir), ...list45b(s.newDir)].filter((n) => /\.migrating-\d+$/.test(n));
+  const log45b = (s) => s.ledgers.map((lp) => read45b(lp.replace(/\.json$/, '') + '.log') || '').join('\n');
+  const movedSum45b = (txt) => [...txt.matchAll(/\thandovers\tmoved (\d+) to/g)].reduce((a, m) => a + Number(m[1]), 0);
+  // The SAME judge for the healthy runs and for the mutant: each field is one check.
+  const judge45b = (s, files, runs) => {
+    const inNew = list45b(s.newDir);
+    const inOld = list45b(s.oldDir);
+    const lost = files.filter(([n, body]) => read45b(path.join(s.newDir, n)) !== body).map(([n]) => n);
+    const strangers = inNew.filter((n) => !files.some(([f]) => f === n));
+    const twice = files.map(([n]) => n).filter((n) => inNew.includes(n) && inOld.some((o) => o === n || o.startsWith(n + '.migrating-')));
+    const log = log45b(s);
+    const j = {
+      exits: runs.every((r) => r.code === 0),
+      allThere: lost.length === 0,
+      noDuplicate: twice.length === 0 && strangers.length === 0,
+      noClaims: claims45b(s).length === 0,
+      oldGone: !fs.existsSync(s.oldDir),
+      noFalseClash: movedSum45b(log) === files.length && !/not moved/.test(log),
+    };
+    j.detail = JSON.stringify({ lost, strangers, twice, claims: claims45b(s), inOld, moved: movedSum45b(log),
+      notMoved: (log.match(/[^\n]*not moved[^\n]*/g) || []).map((l) => l.split('\t').pop()),
+      codes: runs.map((r) => r.code), err: runs.map((r) => r.err.slice(0, 200)) });
+    return j;
+  };
+  const N45B = 6;
+  const files45b = Array.from({ length: N45B }, (_, i) => [`HANDOVER-race${i}-20260101-0000.md`, `# handover ${i} of the race\n`]);
+
+  // (a) TWO HOOKS AT ONCE, the way the brief says: the SAME ledger, two `spawn`s.
+  // Careful: the skill load runs under the LEDGER LOCK, so these two do not
+  // overlap inside the migration — this is the CONTROL of the normal case.
+  const sSame = scene45b('same', ['orchestrator-state.json'], files45b);
+  const runsSame = await together45b([0, 1].map((i) => ({ bin: HOOK, env: envOf45b(sSame), payload: ev45b(sSame.dir, `t45b-same-${i}`) })));
+  const jSame = judge45b(sSame, files45b, runsSame);
+  assert(`(a) two hooks at once on the SAME ledger: both exit 0 and the ${N45B} handovers are in the new folder, none lost`,
+    jSame.exits && jSame.allThere, jSame.detail);
+  assert('  ...none duplicated (nothing left in the old folder too), no `*.migrating-*` left, and the old folder is gone',
+    jSame.noDuplicate && jSame.noClaims && jSame.oldGone, jSame.detail);
+  assert('  ...and the logbooks add up to exactly "moved 6", with no "not moved"', jSame.noFalseClash, jSame.detail);
+
+  // (a') THE REAL OVERLAP: two hooks that do NOT share the lock (two ledgers over
+  // the same folder) and, in a TEST COPY of the script, (1) a START LINE: each one
+  // signs in a folder next to the ledgers and waits (4 s at most) until both have
+  // signed, so that both enter the loop together whatever their start-up took, and
+  // (2) a 250 ms wait right after each claim, so that they stay inside the loop at
+  // the same time. The production script gets no environment variable for this:
+  // both live only in the copy.
+  const DELAY45B = 250;
+  const claimLine45b = 'try { fs.renameSync(source, claimed); }';
+  const claimedLine45b = 'const claimed = source + CLAIM_MARK + process.pid;';
+  const markLine45b = "const CLAIM_MARK = '.migrating-';";
+  const relookLine45b = 'st = fs.lstatSync(claimed);';
+  const guardLine45b = 'try { fs.lstatSync(claimed); clashed++; continue; }';
+  const count45b = (needle) => source.split(needle).length - 1;
+  const lines45b = [claimLine45b, claimedLine45b, markLine45b, relookLine45b, guardLine45b];
+  assert('preparation of the copies: the claim, claimed-name, claim-mark, second-look and taken-claim lines each appear ONCE in the script',
+    lines45b.every((l) => count45b(l) === 1), lines45b.map((l) => count45b(l)).join(', '));
+  const startLine45b = `${markLine45b} { const bar = path.join(path.dirname(ledgerFilePath), 'start-line-45b');` +
+    ' try { fs.mkdirSync(bar, { recursive: true }); fs.writeFileSync(path.join(bar, String(process.pid)), ""); } catch (_) {}' +
+    ' const until = Date.now() + 4000; while (Date.now() < until) { let k = 0; try { k = fs.readdirSync(bar).length; } catch (_) {}' +
+    ' if (k >= 2) break; sleepMs(20); } }';
+  const slow45b = path.join(root, 'm45b-slow-claim.js');
+  fs.writeFileSync(slow45b, source
+    .replace(markLine45b, startLine45b)
+    .replace(claimLine45b, `try { fs.renameSync(source, claimed); sleepMs(${DELAY45B}); }`));
+  // MUTANT 1 — WITHOUT THE CLAIM, as it was in 1.2.0: the "claimed" file is the
+  // source itself (look → copy → unlink straight on it), with the same start line
+  // and the same wait in the same place (after looking at the file, before copying
+  // it). The second look at the claimed file goes too: 1.2.0 did not have it, and
+  // with it the slower hook skipped every file in silence instead of clashing.
+  const noClaim45b = path.join(root, 'm45b-no-claim.js');
+  fs.writeFileSync(noClaim45b, source
+    .replace(markLine45b, startLine45b)
+    .replace(claimedLine45b, 'const claimed = source; // MUTANT 45b: no claim')
+    .replace(guardLine45b, "try { throw Object.assign(new Error('MUTANT 45b: no guard'), { code: 'ENOENT' }); }")
+    .replace(claimLine45b, `try { fs.lstatSync(claimed); sleepMs(${DELAY45B}); }`)
+    .replace(relookLine45b, '/* MUTANT 45b: no second look */'));
+  const race45b = async (tag, bin) => {
+    const s = scene45b(tag, ['orchestrator-state.json', 'orchestrator-state-b.json'], files45b);
+    const runs = await together45b([0, 1].map((i) => ({ bin, env: envOf45b(s, i), payload: ev45b(s.dir, `t45b-${tag}-${i}`) })));
+    return { s, j: judge45b(s, files45b, runs) };
+  };
+  const movedBy45b = (s) => [0, 1].map((i) => movedSum45b(read45b(s.ledgers[i].replace(/\.json$/, '') + '.log') || ''));
+  // A hook paused for longer than the wait (a loaded runner) can let the other one
+  // take every file: then nothing was raced. That run is REPEATED (3 attempts at
+  // most, each one printed), it is not read as a pass or as a failure.
+  let slow = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    slow = await race45b(`overlap-${attempt}`, slow45b);
+    const m = movedBy45b(slow.s);
+    console.log(`  (attempt ${attempt} of (a'): the two hooks moved ${m.join(' + ')})`);
+    if (m.every((k) => k > 0)) break;
+  }
+  assert(`(a') two hooks REALLY at once (no shared lock, a wait after each claim): BOTH moved some of the ${N45B} — the race was raced`,
+    movedBy45b(slow.s).every((k) => k > 0), slow.j.detail);
+  assert(`  ...both exit 0, the ${N45B} are in the new folder, none lost`, slow.j.exits && slow.j.allThere, slow.j.detail);
+  assert('  ...none duplicated, no `*.migrating-*` left, and the old folder is gone',
+    slow.j.noDuplicate && slow.j.noClaims && slow.j.oldGone, slow.j.detail);
+  assert('  ...and the loser of each claim counts NOTHING: the two logbooks add up to exactly "moved 6", with no "not moved"',
+    slow.j.noFalseClash, slow.j.detail);
+  let mut1 = null, red1 = [];
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    mut1 = await race45b(`no-claim-${attempt}`, noClaim45b);
+    red1 = ['allThere', 'noDuplicate', 'noClaims', 'oldGone', 'noFalseClash'].filter((k) => !mut1.j[k]);
+    console.log(`  (MUTANT 1, attempt ${attempt}: checks that went red: ${red1.join(', ') || 'none'}; moved: ${movedBy45b(mut1.s).join(' + ')})`);
+    if (red1.length) break;
+  }
+  assert('(d) MUTANT 1 — without the claim (copy → unlink straight on the source), the same race turns at least one check of (a\') RED',
+    red1.length > 0, mut1.j.detail);
+
+  // (b) A CLAIM ABANDONED by a process that died: it comes back under its
+  // original name and is migrated like the rest.
+  const alive45b = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return !!e && e.code === 'EPERM'; } };
+  let deadPid45b = 999999;
+  while (alive45b(deadPid45b)) deadPid45b += 2;
+  const abandoned45b = [[`HANDOVER-x.md.migrating-${deadPid45b}`, '# claimed by a process that died halfway\n']];
+  const runAbandoned45b = (tag, bin) => {
+    const s = scene45b(tag, ['orchestrator-state.json'], abandoned45b);
+    const r = fire(ev45b(s.dir, `t45b-${tag}`), bin, envOf45b(s));
+    return { s, r };
+  };
+  const ab = runAbandoned45b('abandoned', HOOK);
+  assert(`(b) a \`HANDOVER-x.md.migrating-${deadPid45b}\` (dead pid) ends up migrated as \`HANDOVER-x.md\` in the new folder`,
+    ab.r.code === 0 && read45b(path.join(ab.s.newDir, 'HANDOVER-x.md')) === abandoned45b[0][1],
+    JSON.stringify({ code: ab.r.code, inNew: list45b(ab.s.newDir), inOld: list45b(ab.s.oldDir) }));
+  assert('  ...with no `*.migrating-*` left anywhere, and the old folder is gone',
+    claims45b(ab.s).length === 0 && !fs.existsSync(ab.s.oldDir),
+    JSON.stringify({ inNew: list45b(ab.s.newDir), inOld: list45b(ab.s.oldDir) }));
+  // MUTANT 2 — without the recovery of abandoned claims.
+  const leftoverLine45b = 'const leftover = /^(.+)\\.migrating-([1-9]\\d*)$/.exec(n);';
+  assert('preparation of mutant 2: the abandoned-claim line appears ONCE in the script', count45b(leftoverLine45b) === 1,
+    `occurrences: ${count45b(leftoverLine45b)}`);
+  const noRecover45b = path.join(root, 'm45b-no-recovery.js');
+  fs.writeFileSync(noRecover45b, source.replace(leftoverLine45b, 'const leftover = null; // MUTANT 45b: no recovery'));
+  const abM = runAbandoned45b('abandoned-mutant', noRecover45b);
+  assert('(d) MUTANT 2 — without the recovery, (b) goes RED: there is no `HANDOVER-x.md` in the new folder and a claim is left',
+    read45b(path.join(abM.s.newDir, 'HANDOVER-x.md')) === null && claims45b(abM.s).length > 0,
+    JSON.stringify({ inNew: list45b(abM.s.newDir), inOld: list45b(abM.s.oldDir) }));
+
+  // (b') A LIVE claim (the pid of this very test) is not touched: its owner is
+  // migrating it right now.
+  const liveName45b = `HANDOVER-live.md.migrating-${process.pid}`;
+  const sLive = scene45b('live', ['orchestrator-state.json'], [[liveName45b, '# being migrated by a live process\n']]);
+  const rLive = fire(ev45b(sLive.dir, 't45b-live'), HOOK, envOf45b(sLive));
+  assert('(b\') a claim whose pid is ALIVE is left alone: still in the old folder, nothing called `HANDOVER-live.md` in the new one, old folder kept',
+    rLive.code === 0 && read45b(path.join(sLive.oldDir, liveName45b)) === '# being migrated by a live process\n' &&
+    read45b(path.join(sLive.newDir, 'HANDOVER-live.md')) === null && fs.existsSync(sLive.oldDir),
+    JSON.stringify({ code: rLive.code, inNew: list45b(sLive.newDir), inOld: list45b(sLive.oldDir) }));
+
+  // (c) A CLASH is still protected: the file gets its original name back.
+  const runClash45b = (tag, bin) => {
+    const s = scene45b(tag, ['orchestrator-state.json'], [['HANDOVER-clash-20260101-0000.md', '# still in the old folder\n']]);
+    fs.mkdirSync(s.newDir, { recursive: true });
+    fs.writeFileSync(path.join(s.newDir, 'HANDOVER-clash-20260101-0000.md'), '# already in the new folder\n');
+    const r = fire(ev45b(s.dir, `t45b-${tag}`), bin, envOf45b(s));
+    return { s, r };
+  };
+  const cl = runClash45b('clash', HOOK);
+  const clLog = log45b(cl.s);
+  assert('(c) a clash at the target: the source is back under its ORIGINAL name, with its content, and no `*.migrating-*` is left',
+    cl.r.code === 0 && read45b(path.join(cl.s.oldDir, 'HANDOVER-clash-20260101-0000.md')) === '# still in the old folder\n' &&
+    claims45b(cl.s).length === 0, JSON.stringify({ code: cl.r.code, inOld: list45b(cl.s.oldDir) }));
+  assert('  ...the one already in the new folder is untouched, and the logbook says "moved 0", "1 not moved", "old folder kept"',
+    read45b(path.join(cl.s.newDir, 'HANDOVER-clash-20260101-0000.md')) === '# already in the new folder\n' &&
+    /\thandovers\tmoved 0 to [^\n]*, 1 not moved [^\n]*, old folder kept/.test(clLog),
+    (clLog.match(/[^\n]*\thandovers\tmoved[^\n]*/g) || []).join(' | '));
+  // MUTANT 3 — without giving the name back after a clash.
+  const giveBackLine45b = 'const giveBack = (claimed, source) => {';
+  assert('preparation of mutant 3: the give-back line appears ONCE in the script', count45b(giveBackLine45b) === 1,
+    `occurrences: ${count45b(giveBackLine45b)}`);
+  const noGiveBack45b = path.join(root, 'm45b-no-give-back.js');
+  fs.writeFileSync(noGiveBack45b, source.replace(giveBackLine45b, `${giveBackLine45b} return; // MUTANT 45b: never gives the name back`));
+  const clM = runClash45b('clash-mutant', noGiveBack45b);
+  assert('(d) MUTANT 3 — without giving the name back, (c) goes RED: the original name is missing and a claim is left',
+    read45b(path.join(clM.s.oldDir, 'HANDOVER-clash-20260101-0000.md')) === null && claims45b(clM.s).length > 0,
+    JSON.stringify({ inOld: list45b(clM.s.oldDir) }));
+
+  // (e) A LEFTOVER WITH OUR OWN PID whose original name is ALSO there (Codex
+  // gpt-5.6-sol, r1 of this lane, HIGH): claiming the original would REPLACE that
+  // leftover. The hook's pid is not known before it starts, so a TEST COPY of the
+  // script uses the dead pid as "its own" pid (in the claimed name and in the
+  // own-pid check); nothing else changes.
+  const ownLine45b = 'if (Number(leftover[2]) !== process.pid && processAlive(leftover[2])) continue;';
+  assert('preparation of (e): the own-pid line appears ONCE in the script', count45b(ownLine45b) === 1,
+    `occurrences: ${count45b(ownLine45b)}`);
+  const asDead45b = (text) => text
+    .replace(claimedLine45b, `const claimed = source + CLAIM_MARK + ${deadPid45b};`)
+    .replace(ownLine45b, `if (Number(leftover[2]) !== ${deadPid45b} && processAlive(leftover[2])) continue;`);
+  const ownPid45b = path.join(root, 'm45b-own-pid.js');
+  fs.writeFileSync(ownPid45b, asDead45b(source));
+  const ownGuardless45b = path.join(root, 'm45b-own-pid-no-guard.js');
+  fs.writeFileSync(ownGuardless45b, asDead45b(source)
+    .replace(guardLine45b, "try { throw Object.assign(new Error('MUTANT 45b: no guard'), { code: 'ENOENT' }); }"));
+  const runOwn45b = (tag, bin) => {
+    const s = scene45b(tag, ['orchestrator-state.json'], [
+      ['HANDOVER-y.md', '# the original\n'],
+      [`HANDOVER-y.md.migrating-${deadPid45b}`, '# a leftover with our pid\n'],
+    ]);
+    const r = fire(ev45b(s.dir, `t45b-${tag}`), bin, envOf45b(s));
+    return { s, r };
+  };
+  const own = runOwn45b('own-pid', ownPid45b);
+  const ownDetail = (o) => JSON.stringify({ code: o.r.code, inOld: list45b(o.s.oldDir), inNew: list45b(o.s.newDir),
+    leftover: read45b(path.join(o.s.oldDir, `HANDOVER-y.md.migrating-${deadPid45b}`)) });
+  assert('(e) a leftover with our own pid AND its original name both there: the leftover keeps its content, the original stays, "1 not moved"',
+    own.r.code === 0 && read45b(path.join(own.s.oldDir, `HANDOVER-y.md.migrating-${deadPid45b}`)) === '# a leftover with our pid\n' &&
+    read45b(path.join(own.s.oldDir, 'HANDOVER-y.md')) === '# the original\n' && /, 1 not moved /.test(log45b(own.s)),
+    ownDetail(own));
+  const ownM = runOwn45b('own-pid-mutant', ownGuardless45b);
+  assert('(d) MUTANT 4 — without the taken-claim check, (e) goes RED: the leftover\'s content is gone',
+    read45b(path.join(ownM.s.oldDir, `HANDOVER-y.md.migrating-${deadPid45b}`)) !== '# a leftover with our pid\n', ownDetail(ownM));
+
+  // (f) A FOLDER shaped like a dead claim is not renamed: only a normal file is a
+  // claim this function left.
+  const fileOnlyLine45b = 'try { if (!fs.lstatSync(path.join(old, n)).isFile()) continue; } catch (_) { continue; }';
+  assert('preparation of (f): the leftover-is-a-file line appears ONCE in the script', count45b(fileOnlyLine45b) === 1,
+    `occurrences: ${count45b(fileOnlyLine45b)}`);
+  const noFileOnly45b = path.join(root, 'm45b-leftover-folder.js');
+  fs.writeFileSync(noFileOnly45b, source.replace(fileOnlyLine45b, '/* MUTANT 45b: any leftover shape */'));
+  const runFolder45b = (tag, bin) => {
+    const s = scene45b(tag, ['orchestrator-state.json'], []);
+    const folder = path.join(s.oldDir, `HANDOVER-d.md.migrating-${deadPid45b}`);
+    fs.mkdirSync(folder);
+    fs.writeFileSync(path.join(folder, 'inside.txt'), 'x\n');
+    const r = fire(ev45b(s.dir, `t45b-${tag}`), bin, envOf45b(s));
+    return { s, r, folder };
+  };
+  const fo = runFolder45b('folder', HOOK);
+  assert('(f) a FOLDER named like a dead claim stays where it is, under that name; nothing called `HANDOVER-d.md` appears',
+    fo.r.code === 0 && fs.existsSync(path.join(fo.folder, 'inside.txt')) && !list45b(fo.s.oldDir).includes('HANDOVER-d.md') &&
+    !list45b(fo.s.newDir).includes('HANDOVER-d.md'), JSON.stringify({ code: fo.r.code, inOld: list45b(fo.s.oldDir) }));
+  const foM = runFolder45b('folder-mutant', noFileOnly45b);
+  assert('(d) MUTANT 5 — without the is-a-file check, (f) goes RED: the folder was renamed to `HANDOVER-d.md`',
+    list45b(foM.s.oldDir).includes('HANDOVER-d.md'), JSON.stringify({ inOld: list45b(foM.s.oldDir) }));
+}
+
 console.log('\n46. explicit `review --model <x>` — positive control of point D');
 {
   const r46 = cliRev(['review', '--lane', 'T90-explicit-model', '--model', 'gpt-9-other'],
@@ -6616,6 +7003,8 @@ const buildSkill50 = (name, text) => {
   fs.writeFileSync(briefPath50, [
     '# BRIEF — T10 (marker inside the item)',
     '', '## YOUR ROLE', 'lane lead',
+    // The owner's fixed rules: mandatory.
+    '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', '- F3 · what the owner sees', '', ...PROVE_OK, '', ...WHAT_YOU_DO_OK,
     '', '## Lane size: **NORMAL**',
     '', '## Where you work', `- Folder: ${dir1}`,
     '', '## Your files (EXCLUSIVE)', '- a.js',
@@ -7169,6 +7558,7 @@ clearState(repo); setOwner(OWNER);
   fs.writeFileSync(briefPath52, [
     '# BRIEF — T51 (an item that is left with no text)',
     '', '## YOUR ROLE', 'lane lead',
+    '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', '- F3 · what the owner sees', '', ...PROVE_OK, '', ...WHAT_YOU_DO_OK,   // the owner's fixed rules
     '', '## Lane size: **NORMAL**',
     '', '## Where you work', `- Folder: ${dir52}`,
     '', '## Your files (EXCLUSIVE)', '- a.js',
@@ -8223,6 +8613,7 @@ console.log('\n56. BOLD IS NOT A BULLET — a bold paragraph is not a requiremen
   fs.writeFileSync(briefBold, [
     '# BRIEF — T56 (bold inside "You are done when")',
     '', '## YOUR ROLE', 'lane lead',
+    '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', '- F3 · what the owner sees', '', ...PROVE_OK, '', ...WHAT_YOU_DO_OK,   // the owner's fixed rules
     '', '## Lane size: **NORMAL**',
     '', '## Where you work', `- Folder: ${dirBold}`,
     '', '## Your files (EXCLUSIVE)', '- a.js',
@@ -8279,6 +8670,7 @@ console.log('\n56. BOLD IS NOT A BULLET — a bold paragraph is not a requiremen
   fs.writeFileSync(briefOnly, [
     '# BRIEF — T56b (ONLY the bold paragraph in "You are done when")',
     '', '## YOUR ROLE', 'lane lead',
+    '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', '- F3 · what the owner sees', '', ...PROVE_OK, '', ...WHAT_YOU_DO_OK,   // the owner's fixed rules
     '', '## Lane size: **NORMAL**',
     '', '## Where you work', `- Folder: ${dirBold}`,
     '', '## Your files (EXCLUSIVE)', '- a.js',
@@ -8316,6 +8708,7 @@ console.log('\n56-bis. VALIDATE BRIEF — the instruction to stop has to be AFFI
     fs.writeFileSync(p, [
       `# BRIEF — ${name}`,
       '', '## YOUR ROLE', 'lane lead',
+      '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', '- F3 · what the owner sees', '', ...PROVE_OK, '', ...WHAT_YOU_DO_OK,   // the owner's fixed rules
       '', '## Lane size: **NORMAL**',
       '', '## Where you work', `- Folder: ${dirEsc}`,
       '', '## Your files (EXCLUSIVE)', '- a.js',
@@ -8418,8 +8811,9 @@ console.log('\n56-bis. VALIDATE BRIEF — the instruction to stop has to be AFFI
 
   // And the second mutant: without the code fence, the EXAMPLE counts again.
   const mFence = path.join(root, 'm-no-fence.js');
+  // Anchor re-pointed on 4-Nov (T65): the expression now also captures the TAIL of the fence.
   fs.writeFileSync(mFence, source.replace(
-    "    const m = /^\\s*(`{3,}|~{3,})/.exec(l);",
+    "    const m = /^\\s*(`{3,}|~{3,})(.*)$/.exec(l);",
     '    const m = null;   // MUTANT T6: fences do not exist'));
   assert('  MUTANT 2 preparation: the patch matched in the code',
     fs.readFileSync(mFence, 'utf8').includes('MUTANT T6: fences do not exist'));
@@ -8431,7 +8825,8 @@ console.log('\n56-bis. VALIDATE BRIEF — the instruction to stop has to be AFFI
   // the four-backtick block is split in half and its content counts again
   // as an instruction.
   const mFence4 = path.join(root, 'm-fence-length.js');
-  const ANCHOR_FENCE4 = '      if (ch === fence.ch && n >= fence.n) { fence = null; continue; }';
+  // Anchor re-pointed on 4-Nov (T65): the close also demands a blank tail (`!/\\S/.test(tail)`).
+  const ANCHOR_FENCE4 = '      if (ch === fence.ch && n >= fence.n && !/\\S/.test(tail)) { fence = null; continue; }';
   const textFence4 = source.replace(ANCHOR_FENCE4,
     '      { fence = null; continue; }   // MUTANT T6: any fence closes any fence');
   fs.writeFileSync(mFence4, textFence4);
@@ -9765,6 +10160,7 @@ console.log('\n59. LEFTOVERS OF T3 AND T6 — `fable` by subagent, persisted ide
     fs.writeFileSync(p, [
       `# BRIEF — ${name}`,
       '', '## YOUR ROLE', 'lane lead',
+      '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', '- F3 · what the owner sees', '', ...PROVE_OK, '', ...WHAT_YOU_DO_OK,   // the owner's fixed rules
       '', '## Lane size: **NORMAL**',
       '', '## Where you work', `- Folder: ${dirG2}`,
       '', '## Your files (EXCLUSIVE)', '- `a.js`',
@@ -9869,9 +10265,35 @@ console.log('\n59. LEFTOVERS OF T3 AND T6 — `fable` by subagent, persisted ide
     // gpt-5.6-sol, medium, round 2 of T4: "tests that depend on the live state of a
     // machine"; the single choice, round 3.) What is NOT done is giving green
     // without testing anything: the detail says which of the two routes was used.
-    const accepted = collection.filter((p) =>
-      cli(['validate', '--brief', p, '--lane', 'T99'], dirG2).status === 0);
-    assert('(10b) at least TWO briefs come out ACCEPTED whole (exit 0), read from disk, with BOTH forms of the block',
+    //
+    // `validate --brief` also demands the fixed rules
+    // F1 · F2 · F3 in "## Decisions already made", and NO live brief older than that
+    // date carries them with their mark (measured: 58 looked at, 0 accepted). This
+    // test belongs to the "How you stop" block, not to the fixed rules (those have the
+    // T65 block), so it counts as accepted the brief that exits 0 OR whose ONLY
+    // failure is the `field "## Decisions already made"` one. Any other failure
+    // still counts as a rejection. The same goes for what `validate` started to demand
+    // later: the order of `prove.js` and «What you do» (T62 and T63 test those).
+    // ALL the numbered failures ("  N. …") are counted, not only the ones that start
+    // with `field` (Codex gpt-5.6-sol, round 3 of T65, MEDIUM): a failure of another
+    // shape (e.g. the reused-terminal one) is also a rejection.
+    const onlyFixedRulesFail = (stdout) => {
+      const failureLines = String(stdout || '').split('\n').filter((l) => /^\s+\d+\. \S/.test(l));
+      return failureLines.length > 0 &&
+        failureLines.every((l) => /^\s+\d+\. field "## (?:Decisions already made|Skills and tools you HAVE to use|What you do — and what you do NOT)"/.test(l));
+    };
+    // CONTROL of the filter itself: with two failures, one of the fixed rules and another of a different shape, it does NOT let it through.
+    assert('(10b) preparation: `onlyFixedRulesFail` rejects an output with the fixed-rules failure PLUS another of a different shape',
+      onlyFixedRulesFail('BRIEF REJECTED — 1 failure(s):\n  1. field "## Decisions already made": missing…\n') === true &&
+      onlyFixedRulesFail('BRIEF REJECTED — 2 failure(s):\n  1. field "## Decisions already made": missing…\n  2. field "## Skills and tools you HAVE to use": MISSING…\n') === true &&
+      onlyFixedRulesFail('BRIEF REJECTED — 2 failure(s):\n  1. field "## Decisions already made": missing…\n  2. this brief goes to a terminal that ALREADY delivered another\n') === false &&
+      onlyFixedRulesFail('BRIEF REJECTED — 2 failure(s):\n  1. field "## Decisions already made": missing…\n  2. field "## Lane size": MISSING\n') === false &&
+      onlyFixedRulesFail('OK — the brief…\n') === false);
+    const accepted = collection.filter((p) => {
+      const r = cli(['validate', '--brief', p, '--lane', 'T99'], dirG2);
+      return r.status === 0 || onlyFixedRulesFail(r.stdout);
+    });
+    assert('(10b) at least TWO briefs come out ACCEPTED whole (exit 0, or only with the T65 fixed-rules failure), read from disk, with BOTH forms of the block',
       accepted.length >= 2,
       `${source59}: ${collection.length} looked at, accepted ${accepted.length}: ${accepted.map((p) => path.basename(p)).join(', ') || 'none'}`);
   }
@@ -10717,6 +11139,32 @@ console.log('\n61. T8 — `review`: three layers, bounded by HUNKS and a close b
     assert('MUTANT (f): without `conditionalAngles()`, layer 2 reaches Codex EMPTY',
       !/toy-angle-t8/.test(read(pM)), read(pM).slice(0, 200));
   }
+
+  // (f-bis) THE ANGLE «property-based tests» reaches Codex both with the default list AND with
+  // the orchestrator.config.json that ships with the skill (both lists exist and the config's one wins).
+  {
+    const reAng = /property-based tests — WHEN: the diff touches money calculations/;
+    const noConfig = path.join(root, 'there-is-no-config-t8.json');
+    const layer2 = (t) => t.slice(Math.max(0, t.indexOf('LAYER 2')), t.indexOf('LAYER 2') + 400);
+    writeA(v1);
+    const pDef = path.join(root, 'p-t8-rule-def.txt');
+    cliT8(['review', '--lane', 'T8ruleDef', '--model', 'gpt-6-astra'],
+      { STUB_PROMPT_TO: pDef, STUB_VERDICT: TWO_FINDINGS, ORCH_CONFIG: noConfig });
+    assert('(f-bis) with no config, layer 2 carries the «property-based tests» angle from the default list',
+      reAng.test(read(pDef)), layer2(read(pDef)));
+    const pCfg = path.join(root, 'p-t8-rule-cfg.txt');
+    cliT8(['review', '--lane', 'T8ruleCfg', '--model', 'gpt-6-astra'],
+      { STUB_PROMPT_TO: pCfg, STUB_VERDICT: TWO_FINDINGS,
+        ORCH_CONFIG: path.join(path.dirname(HOOK), '..', 'orchestrator.config.json') });
+    assert('  ...and with the orchestrator.config.json that ships with the skill, too',
+      reAng.test(read(pCfg)), layer2(read(pCfg)));
+    const m = mutant('rule', "  { name: 'property-based tests',", "  { name: 'something else',");
+    const pM = path.join(root, 'p-t8-rule-mut.txt');
+    cliT8(['review', '--lane', 'T8ruleMut', '--model', 'gpt-6-astra'],
+      { STUB_PROMPT_TO: pM, STUB_VERDICT: TWO_FINDINGS, ORCH_CONFIG: noConfig }, m);
+    assert('MUTANT (f-bis): without the angle in the default list, layer 2 arrives without it',
+      /LAYER 2/.test(read(pM)) && !reAng.test(read(pM)), layer2(read(pM)));
+  }
   git(['checkout', '--', 'a.txt'], repoT8);
 
   // ---- (T8-9) WHAT CODEX SOL CAUGHT IN ROUND 2 (the targeted confirmation) --
@@ -11432,7 +11880,7 @@ console.log('\n61. T8 — `review`: three layers, bounded by HUNKS and a close b
       a ? a.text.slice(-260) : 'no alert');
   }
   // TARGET MISSING ON ONE SIDE: also UNKNOWN. If the base declares the worktree's
-  // script and the command does not say what it ran, the INSTALLED copy may have
+  // script and the command does not say what it ran, another copy may have
   // run — the exact incident this gate prevents. (Codex `gpt-5.6-sol`, round 1
   // of T7, HIGH: before, they were compared all the same.)
   clearState(repo);
@@ -11448,8 +11896,8 @@ console.log('\n61. T8 — `review`: three layers, bounded by HUNKS and a close b
     assert('(T7-21b) base WITH a target and a run that does not say which it ran: UNKNOWN, not "0 new"',
       !!a && /UNKNOWN COMPARISON/.test(a.text) && /this command does not say which copy it ran/.test(a.text)
       && !/\d+ persistent/.test(a.text), a ? a.text.slice(-320) : 'no alert');
-    assert('(T7-21c) …and the warning says the INSTALLED copy may have run',
-      !!a && /INSTALLED copy may have run/.test(a.text));
+    assert('(T7-21c) …and the warning says which copy a suite tests without `ORQ_HOOK`: the one in the folder of its file',
+      !!a && /the folder of its file/.test(a.text) && !/INSTALLED copy/.test(a.text), a ? a.text.slice(0, 420) : 'no alert');
   }
   // And the other way round: base saved WITHOUT declaring a target -> not compared either.
   clearState(repo);
@@ -13208,8 +13656,8 @@ for (const [bad, why] of [['../outside.md', 'with ".."'], ['docs/../../outside.m
     assert('T12 (A7-bis) ...and neither with a stretch that does not exist yet behind the link',
       e2.code === 1, e2.out.slice(0, 250));
   } else {
-    assert('T12 (A7-bis) (skipped: this machine does not let me create junctions)', true);
-    assert('T12 (A7-bis) (skipped: same)', true);
+    // A case that could not be tested is NOT an OK: it is said, and it goes red.
+    assert('T12 (A7-bis) the test link can be created (without it, both cases are NOT CHECKED)', false, path.join(repoT12, 'link'));
   }
 
   // (c) Paths with a COLON: drive-relative (`C:doc.md`) and NTFS alternate
@@ -14662,7 +15110,7 @@ console.log('\nT21. THE RECEIPTS REACH THE LEDGER AND THE SHEET');
 // pulse stays quiet (the lane lead adds the macOS ones).
 console.log('\nT22. THE PULSE WARNS ABOUT ORPHAN HOOKS (AND KILLS NOTHING)');
 if (process.platform !== 'win32') {
-  console.log('  (T22: Windows only; here the check is skipped silently)');
+  console.log('  NOT CHECKED  the whole of T22: it launches real Windows processes (on macOS, the query to /bin/ps is tested in T58)');
 } else {
   const { spawn } = await import('node:child_process');
   const mark22 = 't22-' + crypto.randomBytes(4).toString('hex');
@@ -14721,12 +15169,16 @@ if (process.platform !== 'win32') {
   try {
     // A REAL ORPHAN: an intermediate `node -e` launches the `detached` grandchild with
     // the fake hook path as an argument, writes its PID and exits.
-    const inter = spawnSync(process.execPath, ['-e',
-      "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)',process.argv[1]]," +
-      "{detached:true,stdio:'ignore',windowsHide:true});c.unref();process.stdout.write(String(c.pid))",
-      fake22('orphan')], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
-    const pidH = Number(String(inter.stdout || '').trim());
-    if (Number.isSafeInteger(pidH) && pidH > 0) ourPids.push(pidH);
+    const orphan22 = (q) => {
+      const inter = spawnSync(process.execPath, ['-e',
+        "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)',process.argv[1]]," +
+        "{detached:true,stdio:'ignore',windowsHide:true});c.unref();process.stdout.write(String(c.pid))",
+        fake22(q)], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+      const pid = Number(String(inter.stdout || '').trim());
+      if (Number.isSafeInteger(pid) && pid > 0) ourPids.push(pid);
+      return { inter, pid };
+    };
+    const { inter, pid: pidH } = orphan22('orphan');
     // AND ONE WITH A LIVE PARENT: the parent is this very test process.
     liveChild = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)', fake22('with-parent')],
       { stdio: 'ignore', windowsHide: true });
@@ -14810,7 +15262,7 @@ if (process.platform !== 'win32') {
     // the price is ~57 passing `conhost.exe` while this section lasts.
     const pingE = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'PING.EXE');
     const childrenE = [];
-    let now22 = new Date().toISOString();
+    let now22 = new Date().toISOString(), pidN = 0;
     try {
       for (let i = 0; i < 58; i++) {
         const h = spawn(pingE, ['-n', '600', '127.0.0.1'], { stdio: 'ignore', windowsHide: true });
@@ -14819,17 +15271,23 @@ if (process.platform !== 'win32') {
       }
       const pidsE = childrenE.map((h) => h.pid).filter((n) => Number.isSafeInteger(n) && n > 0 && n !== pidH);
       for (let t = 0; t < 50 && !pidsE.every(alive22); t++) await new Promise((done) => setTimeout(done, 100));
+      // THE NEW ONE IS BORN AFTER the 58. Windows reuses PIDs: if one of them inherited that of the dead parent of
+      // `pidH`, the pulse saw a live parent and did not warn (a loose red on GitHub's machines, where PIDs are low and
+      // repeat soon). `pidH` goes in as already warned, and last, so that the only new one is `pidN`.
+      pidN = orphan22('new').pid;
       clearState(repo);
       now22 = new Date().toISOString();
-      edit22((L) => { L.orphans_warned = pidsE.map((pid) => ({ pid, at: now22 })); });
+      edit22((L) => { L.orphans_warned = [...pidsE, pidH].map((pid) => ({ pid, at: now22 })); });
       const e = pulse22();
       const list = warned22() || [];
       const aliveE = pidsE.filter(alive22).length;
       // It is enough that MORE than 50 remain alive (the new one pushes the oldest out).
       assert22('T22 (e) cap 50: with more than 50 warned live ones (PIDs manufactured by the test) + a new one, the list stays at 50 and the new one goes last', e,
-        pidsE.length > 50 && aliveE > 50 && e.code === 0 && names22(e.out, pidH) && list.length === 50 &&
-        list[list.length - 1].pid === pidH, `children=${pidsE.length} alive=${aliveE} list=${list.length} last=${JSON.stringify(list[list.length - 1])}`);
+        pidsE.length > 50 && aliveE > 50 && e.code === 0 && names22(e.out, pidN) && list.length === 50 &&
+        list[list.length - 1].pid === pidN, `children=${pidsE.length} alive=${aliveE} list=${list.length} new=${pidN} last=${JSON.stringify(list[list.length - 1])}`);
     } finally {
+      // It is closed NOW and leaves the list: killing it by its PID at the end of the section could hit another process.
+      if (pidN) { try { process.kill(pidN); } catch { /* it was no longer there */ } ourPids.splice(ourPids.indexOf(pidN), 1); }
       const exits = childrenE.map((h) => (h.exitCode !== null || h.signalCode !== null || !h.pid)
         ? Promise.resolve() : new Promise((done) => h.once('exit', done)));
       for (const h of childrenE) { try { h.kill(); } catch { /* already dead */ } }
@@ -16268,6 +16726,23 @@ console.log('\nT46 — close refuses to close with live lanes (under its own loc
       `exit=${c2.status} «${(c2.stdout || '').slice(0, 200)}»`);
   }
   {
+    // A receipt WITH ITS TOPIC: the one named the SAME as its brief delivers too. Before,
+    // `briefs/T7-table.md` + `receipts/T7-table.md` gave "no receipt: T7". A
+    // `T7-draft.md` about something else still does not count.
+    const r = newRepo46('repo-t46-topic');
+    brief46(r, 'T7-table.md');
+    receipt46(r, 'T7-draft.md');
+    const c = close46(r);
+    assert('T46 (b-topic) `receipts/T7-draft.md`, with a topic other than the brief `T7-table.md`, does NOT count: no receipt: T7',
+      c.status === 1 && /1 lane\(s\) with no receipt: T7\b/.test(c.stdout) && !read46(r).closed_at,
+      `exit=${c.status} «${(c.stdout || '').slice(0, 200)}»`);
+    receipt46(r, 'T7-table.md');
+    const c2 = close46(r);
+    assert('T46 (b-topic) `receipts/T7-table.md`, with the SAME name as its brief, delivers: it closes',
+      c2.status === 0 && /^CLOSING of the program/.test(c2.stdout) && !!read46(r).closed_at,
+      `exit=${c2.status} «${(c2.stdout || '').slice(0, 200)}»`);
+  }
+  {
     // A brief from a PREVIOUS program (written before this one was born) is not
     // a live lane: the folder accumulates those of every batch.
     const r = newRepo46('repo-t46-b2');
@@ -17635,6 +18110,353 @@ console.log('\nT57. THE AIRBAG: THE SKILL WARNS, IT DOES NOT WRITE');
 }
 // ===== T57-END =====
 
+// ===== T59 =====
+/* ---------------- T59. GATE `global_resource` and root warning in `validate --lane`
+ *
+ * WHY: a lane "cleaned up" with a Docker/WSL shutdown for the WHOLE machine, not only its own; and
+ * `validate` was run from the main tree on the receipt of a worktree, so the CHANGED FILES check
+ * looked at the wrong tree. Both things
+ * OBSERVE: a warning, never a block. TOY repos in the temp folder `orch-T59-*`, deleted at the end.
+ *  (a) lane + `wsl --shutdown` → warning · (b) lane + `docker compose down -v` → warning ·
+ *  (c) CONTROL lane + `docker stop my-container-T59` → silence · (d) the OWNER + `wsl --shutdown` → silence ·
+ *  (e) same command twice in the same session → one warning · (f) `validate --lane` from another git
+ *  root → `WARNING:` · (g) CONTROL from the same root → no root `WARNING:`. */
+console.log('\nT59. GLOBAL RESOURCE — a lane that shuts down everybody\'s Docker/WSL (gate global_resource) and validating from another root');
+{
+  const base59 = fs.mkdtempSync(path.join(os.tmpdir(), 'orch-T59-'));
+  try {
+    const OWNER59 = 'owner-t59';
+    const LANE59 = 'lane-t59';
+    const r59 = path.join(base59, 'repo');
+    fs.mkdirSync(r59, { recursive: true });
+    git(['init', '-q', '-b', 'master', '.'], r59);
+    git(['config', 'user.email', 't@t'], r59);
+    git(['config', 'user.name', 't'], r59);
+    fs.writeFileSync(path.join(r59, 'a.txt'), 'hello\n');
+    fs.writeFileSync(path.join(r59, '.gitignore'), '.orchestrator/\n');
+    git(['add', '-A'], r59);
+    git(['commit', '-qm', 'first'], r59);
+    cli(['start'], r59);
+    const ledgerPath59 = path.join(r59, '.git', 'orchestrator-state.json');
+    const L59 = JSON.parse(fs.readFileSync(ledgerPath59, 'utf8'));
+    L59.owner_session = OWNER59;
+    fs.writeFileSync(ledgerPath59, JSON.stringify(L59));
+    const read59 = () => JSON.parse(fs.readFileSync(ledgerPath59, 'utf8'));
+    const count59 = () => Number((read59().counters.by_gate || {}).global_resource || 0);
+    const ev59 = (cmd, sid, extra = {}, tool = 'Bash') => fire({
+      hook_event_name: 'PreToolUse', tool_name: tool, cwd: r59, session_id: sid, tool_input: { command: cmd }, ...extra,
+    });
+    const HAS59 = /resources of the WHOLE machine/;
+
+    // (a) a lane (its own session, not the owner's) + `wsl --shutdown` → warning, it OBSERVES, counted
+    const a = ev59('wsl --shutdown', LANE59);
+    assert('T59 (a) a lane that runs `wsl --shutdown` gets the global resource warning (it names "Your resources" and STOPPED)',
+      HAS59.test(a.stdout) && /\\"Your resources\\"/.test(a.stdout) && /STOPPED to the orchestrator/.test(a.stdout),
+      a.stdout.slice(0, 400));
+    assert('T59 (a) and it is PHASE 1: it neither denies nor blocks, exit 0, `global_resource` alert in OBSERVE mode',
+      a.code === 0 && !/"permissionDecision"\s*:\s*"deny"|"decision"\s*:\s*"block"/.test(a.stdout) &&
+      (read59().alerts || []).some((x) => x.gate === 'global_resource' && x.mode === 'OBSERVE') && count59() === 1,
+      `exit ${a.code} count ${count59()}`);
+    // (b) `docker compose down -v` → warning
+    const b = ev59('docker compose down -v', LANE59);
+    assert('T59 (b) a lane that runs `docker compose down -v` gets the warning', HAS59.test(b.stdout) && /docker compose down/.test(b.stdout),
+      b.stdout.slice(0, 300));
+    // (c) CONTROL: `docker stop <a specific name>` is cleaning up its own → silence, and it does not count
+    const beforeC = count59();
+    const c = ev59('docker stop my-container-T59', LANE59);
+    assert('T59 (c) CONTROL: `docker stop my-container-T59` (a named container) does NOT warn or count',
+      !HAS59.test(c.stdout) && c.code === 0 && count59() === beforeC, `${count59()} vs ${beforeC} | ${c.stdout.slice(0, 200)}`);
+    // (d) the OWNER in person + `wsl --shutdown` → silence (closing the batch does shut Docker/WSL down)
+    const beforeD = count59();
+    const d = ev59('wsl --shutdown', OWNER59);
+    assert('T59 (d) the OWNER in person with `wsl --shutdown` does NOT get the warning (nor does it count)',
+      !HAS59.test(d.stdout) && d.code === 0 && count59() === beforeD, `${count59()} vs ${beforeD} | ${d.stdout.slice(0, 200)}`);
+    // ...but a SUBAGENT of the owner (same session, with agent_id) is a lane: it does hear it
+    const dSub = ev59('wsl --shutdown', OWNER59, { agent_id: 'agent-t59', agent_type: 'general-purpose' });
+    assert('T59 (d) and a SUBAGENT launched by the owner (same session + agent_id) DOES get the warning: it is not the owner in person',
+      HAS59.test(dSub.stdout), dSub.stdout.slice(0, 300));
+    // (e) dedup per command: the SAME session, the SAME command twice → a single warning
+    const e1 = ev59('docker system prune -af', 'lane-t59-e');
+    const countE = count59();
+    const e2 = ev59('docker system prune -af', 'lane-t59-e');
+    assert('T59 (e) the same command twice in the same session: the first warns, the second is silent (a single counted warning)',
+      HAS59.test(e1.stdout) && !HAS59.test(e2.stdout) && count59() === countE, `${count59()} vs ${countE} | ${e2.stdout.slice(0, 200)}`);
+    // Beyond the minimum: the whole list in the brief warns; what is only written or searched does not.
+    const doWarn = ['wsl.exe --shutdown', 'docker system prune', 'docker stop $(docker ps -q)', 'docker rm -f $(docker ps -aq)',
+      'docker compose down', 'docker stop -a', 'cd x && docker compose -f c.yml down',
+      // shell prefixes that do not change what is executed
+      'if docker compose down -v; then :; fi', 'FOO=1 docker compose down', 'command docker system prune', 'sudo -E docker system prune',
+      'bash -lc "wsl --shutdown"',
+      // assignments with a quoted value, seven prefixes, and the -c/-Command of other shells
+      'FOO="a b" docker compose down', "FOO='a b' wsl --shutdown", 'A=1 B=2 C=3 D=4 E=5 F=6 G=7 docker compose down',
+      'pwsh -NoProfile -Command "wsl --shutdown"', 'cmd.exe /d /s /c "wsl --shutdown"',
+      // sudo options WITH an argument, and one without an argument before the command
+      'sudo -u root docker compose down', 'sudo -g docker docker system prune', 'sudo -H docker compose down',
+      // quoted argument, and options WITH an argument of the shell before its -c/-Command
+      'sudo -u "root" docker compose down', 'env -u "FOO" docker system prune',
+      'powershell -ExecutionPolicy Bypass -Command "docker compose down"', 'bash -O extglob -c "docker system prune"',
+      // macOS: Docker's virtual machine goes down with its app
+      `osascript -e 'quit app "Docker"'`, `osascript -e 'tell application "Docker Desktop" to quit'`];
+    const warned59 = doWarn.filter((cmd, i) => HAS59.test(ev59(cmd, `lane-t59-yes${i}`).stdout));
+    // COST: only the first 16 KB of the command are analysed. A hostile 300 KB command WITH NO match
+    // (`x=$(docker stop y ` repeated: without the cut, the regex takes ~19 s, measured) has to cost less than
+    // 3 s MORE than a trivial command (a shared CI machine can lose hundreds of ms on its own).
+    const filler59 = (u, n) => u.repeat(Math.ceil(n / u.length)).slice(0, n);
+    const t0base = Date.now();
+    ev59('echo hello', 'lane-t59-base');
+    const msBase = Date.now() - t0base;
+    const t0hostile = Date.now();
+    const hostile = ev59(filler59('x=$(docker stop y ', 300000), 'lane-t59-hostile');
+    const msHostile = Date.now() - t0hostile;
+    assert('T59 (a) a hostile 300 KB command with no match does not hang the hook: < 3 s more than an `echo hello`, exit 0 and no warning',
+      hostile.code === 0 && msHostile - msBase < 3000 && !HAS59.test(hostile.stdout), `exit ${hostile.code} in ${msHostile} ms (base ${msBase} ms)`);
+    // ...and a `docker compose down` INSIDE the first 16 KB of a 300 KB command still warns;
+    // beyond 16 KB it is not seen (limit declared in `references/control-phase-1-and-2.md`).
+    const within16 = ev59('docker compose down; ' + filler59('echo x; ', 300000), 'lane-t59-within16');
+    const beyond16 = ev59(filler59('echo x; ', 20000) + 'docker compose down', 'lane-t59-beyond16');
+    assert('T59 (a) a `docker compose down` within the first 16 KB of a 300 KB command warns; past KB 16 it is silent (declared limit)',
+      HAS59.test(within16.stdout) && !HAS59.test(beyond16.stdout), `${within16.stdout.slice(0, 120)} | ${beyond16.stdout.slice(0, 120)}`);
+    assert('T59 (a) the whole list warns: wsl.exe --shutdown, docker system prune, docker stop $(docker ps -q), docker rm -f $(docker ps -aq), docker compose down, docker stop -a',
+      warned59.length === doWarn.length, `warned ${warned59.length}/${doWarn.length}: ${doWarn.filter((x) => !warned59.includes(x)).join(' | ')}`);
+    const doNotWarn = ['echo "wsl --shutdown"', 'grep -n "docker compose down" docs/x.md', 'git commit -m "do not run wsl --shutdown"',
+      'docker compose up -d', 'docker rm -f my-container-T59', 'wsl --list',
+      // quoted text after a brace, and a FILTERED enumeration (cleaning up your own)
+      `python -c 'print({"docker compose down"})'`, 'docker stop $(docker ps -q --filter label=owner=T59)',
+      'docker rm -f $(docker ps -aqf name=T59)',
+      // a `-c` that is NOT a shell's does not open a command position
+      'grep -c "docker compose down" docs/x.md', 'rg -c "wsl --shutdown"', 'python -c "docker compose down"',
+      // macOS: another app, and opening Docker instead of quitting it
+      `osascript -e 'quit app "Safari"' # not docker`, `osascript -e 'tell application "Docker" to activate'`];
+    const silent59 = doNotWarn.filter((cmd, i) => !HAS59.test(ev59(cmd, `lane-t59-no${i}`).stdout));
+    assert('T59 (c) CONTROL: what is only written or searched (echo, grep, commit message, quoted text) and what shuts nothing down for others (compose up, rm with a name, filtered docker ps, wsl --list) does NOT warn',
+      silent59.length === doNotWarn.length, `silent ${silent59.length}/${doNotWarn.length}: ${doNotWarn.filter((x) => !silent59.includes(x)).join(' | ')}`);
+    const ps1 = ev59('wsl --shutdown', 'lane-t59-ps1', {}, 'PowerShell');
+    const ps2 = ev59(String.raw`& 'C:\Windows\System32\wsl.exe' --shutdown`, 'lane-t59-ps2', {}, 'PowerShell');
+    const ps3 = ev59('docker stop my-container-T59', 'lane-t59-ps3', {}, 'PowerShell');
+    assert('T59 (a) also through PowerShell: `wsl --shutdown` and `& \'C:\\…\\wsl.exe\' --shutdown` warn; CONTROL: `docker stop <name>` is silent',
+      HAS59.test(ps1.stdout) && HAS59.test(ps2.stdout) && !HAS59.test(ps3.stdout), `${ps1.stdout.slice(0, 120)} | ${ps2.stdout.slice(0, 120)} | ${ps3.stdout.slice(0, 120)}`);
+
+    // (f)/(g) `validate --lane`: the receipt lives in the git root of `r59`; it is validated from ANOTHER root and from the same one.
+    const other59 = path.join(base59, 'other-root');
+    fs.mkdirSync(other59, { recursive: true });
+    git(['init', '-q', '.'], other59);
+    const receiptsDir59 = path.join(r59, '.orchestrator', 'receipts');
+    fs.mkdirSync(receiptsDir59, { recursive: true });
+    const brief59 = path.join(r59, '.orchestrator', 'BRIEF-T59x.md');
+    fs.writeFileSync(brief59, ['# BRIEF — T59x', '', '## Affected specs', '- none', '', '## You are done when', '- the test passes', ''].join('\n'));
+    fs.writeFileSync(path.join(r59, 'a.txt'), 'goodbye\n');   // the diff the receipt declares, really in the tree
+    const rec59 = path.join(receiptsDir59, 'T59x.md');
+    fs.writeFileSync(rec59, ['# RECEIPT — T59x', '', '## STATE', 'READY', '- Recommended next step: integrate', '',
+      '## CLAIMED RESULT', '- the test passes — proof: `node x.js` -> 0 FAIL [V]', '',
+      '## FILES CHANGED', '```', ' a.txt | 2 +-', ' 1 file changed, 1 insertion(+), 1 deletion(-)', 'M\ta.txt', '```', '',
+      '## INPUTS USED', '- Allowed by the brief: a.txt', '', '## CONSTRAINTS AND DEVIATIONS', '- none: met', '',
+      '## ASSUMPTIONS AND OPEN QUESTIONS', '- none', '', '## ESCALATIONS', 'none', ''].join('\n'));
+    const ROOT59 = /^WARNING: you are validating from .* and the receipt lives in .*; the CHANGED FILES check is done on /m;
+    // From a SUBFOLDER of the other root: the warning says the literal cwd and, in brackets, its git root.
+    const otherSub59 = path.join(other59, 'sub-t59');
+    fs.mkdirSync(otherSub59, { recursive: true });
+    const f = cli(['validate', '--lane', 'T59x', '--receipt', rec59, '--brief', brief59], otherSub59);
+    const g = cli(['validate', '--lane', 'T59x', '--receipt', rec59, '--brief', brief59], r59);
+    assert('T59 (f) `validate --lane` from ANOTHER git root prints `WARNING: you are validating from <cwd> (git root <root>) and the receipt lives in <receipt root>…`',
+      ROOT59.test(f.stdout) && /you are validating from [^\n]*sub-t59 \(git root [^\n]*other-root\) and the receipt lives in [^\n]*repo;/.test(f.stdout) &&
+      /the CHANGED FILES check is done on [^\n]*sub-t59 /.test(f.stdout), f.stdout.slice(0, 600));
+    assert('T59 (g) CONTROL: from the SAME git root there is no such `WARNING:` (and validate did answer: there is a verdict)',
+      !ROOT59.test(g.stdout) && /OK —|RECEIPT REJECTED/.test(g.stdout), g.stdout.slice(0, 600));
+    assert('T59 (f) the warning does NOT block: with a receipt that passes, from ANOTHER root it also gives OK and exit 0 (same as from the same one)',
+      g.status === 0 && f.status === 0 && /^OK —/m.test(f.stdout) && /^OK —/m.test(g.stdout), `from another root ${f.status}, from the same one ${g.status} | ${f.stdout.slice(0, 300)}`);
+  } finally {
+    try { fs.rmSync(base59, { recursive: true, force: true }); } catch { /* Windows sometimes holds on to .git */ }
+  }
+  assert('T59 the toy repos `orch-T59-*` were deleted', !fs.existsSync(base59), base59);
+}
+// ===== T59-END =====
+
+// ===== T65: `validate --brief` DEMANDS THE OWNER'S FIXED RULES =====
+// F1 (reproduce before fixing), F2 (test data only through the screens) and F3 (what the owner
+// sees before the merge) go in EVERY brief. A brief written without starting from the template
+// went through without them. They are recognised by their
+// MARK (`F1 ·`), and the only way out is to declare it: `F<n> — does not apply: <reason>`.
+console.log('\nT65. VALIDATE --BRIEF DEMANDS F1 · F2 · F3 IN «DECISIONS ALREADY MADE»');
+{
+  const dir20 = path.join(root, 'issue20');
+  fs.mkdirSync(dir20, { recursive: true });
+  const brief20 = (name, text) => { const p = path.join(dir20, `BRIEF-T20-${name}.md`); fs.writeFileSync(p, text); return p; };
+  const v20 = (file, bin) => cli(['validate', '--brief', file, '--lane', 'T20'], repo, {}, bin);
+  const RE_MISSING = /field "## Decisions already made": the owner's fixed rules? F[123](?:, F[123])* (?:is|are) missing/;
+  const LINE_F2 = '- **F2 · Test data ONLY through the screens.** Never via API or SQL.';
+
+  // PREPARATION CONTROL: the base brief carries the three marks, ONCE each (they are counted, not just
+  // checked to be there: if one were twice, removing a line would not remove it from the brief).
+  const times = (m) => GOOD_BRIEF.split(m).length - 1;
+  assert('T65 preparation: GOOD_BRIEF carries the marks F1 ·, F2 · and F3 · exactly once each, inside «## Decisions already made»',
+    ['F1 ·', 'F2 ·', 'F3 ·'].every((m) => times(m) === 1) && times('## Decisions already made') === 1 && GOOD_BRIEF.includes(LINE_F2) &&
+    GOOD_BRIEF.indexOf('## Decisions already made') < GOOD_BRIEF.indexOf('F1 ·') && GOOD_BRIEF.indexOf('F3 ·') < GOOD_BRIEF.indexOf('## Lane size'),
+    `F1 ·×${times('F1 ·')} F2 ·×${times('F2 ·')} F3 ·×${times('F3 ·')}`);
+
+  // (a) With the three: OK, exit 0, and the fixed-rules failure does NOT show up.
+  const vThree = v20(brief20('three', GOOD_BRIEF));
+  assert('T65 (a) with F1 · F2 · F3 in «Decisions already made»: OK and exit 0',
+    vThree.status === 0 && /^OK — the brief/.test(vThree.stdout) && !RE_MISSING.test(vThree.stdout), vThree.stdout.slice(0, 400));
+
+  // (b) ONE is missing, not declared: REJECTED, it names the rule, the mark and the fix.
+  const NO_F2 = GOOD_BRIEF.replace(LINE_F2 + '\n', '');
+  assert('T65 preparation: the mutilated brief is left without «F2» (and keeps F1 and F3)',
+    !/\bF2\b/.test(NO_F2) && NO_F2.includes('F1 ·') && NO_F2.includes('F3 ·'));
+  const vNoF2 = v20(brief20('no-f2', NO_F2));
+  assert('T65 (b) without F2 and without declaring it: BRIEF REJECTED (exit 1) and it names «F2» and its mark «F2 ·»',
+    vNoF2.status === 1 && /BRIEF REJECTED/.test(vNoF2.stdout) &&
+    /the owner's fixed rule F2 is missing \(neither with its mark "F2 ·" nor declared "does not apply"\)/.test(vNoF2.stdout),
+    vNoF2.stdout.slice(0, 900));
+  assert('  ...and the fix says where the block is copied from and how the one that does not apply is declared',
+    /copy the "Owner's fixed rules" block of references\/brief-template\.md/.test(vNoF2.stdout) &&
+    /"F<n> — does not apply: <reason>"/.test(vNoF2.stdout), vNoF2.stdout.slice(0, 900));
+  // TWO are missing: both are named, in the plural.
+  const NO_F2_F3 = NO_F2.replace(/^- \*\*F3 · [^\n]*\n/m, '');
+  const vNoTwo = v20(brief20('no-f2-f3', NO_F2_F3));
+  assert('  ...and if F2 and F3 are missing, the failure names both: «the owner\'s fixed rules F2, F3 are missing»',
+    vNoTwo.status === 1 && /the owner's fixed rules F2, F3 are missing/.test(vNoTwo.stdout), vNoTwo.stdout.slice(0, 900));
+
+  // (c) Without the whole section (a brief written without the template, like T128–T130): REJECTED with MISSING.
+  const NO_SECTION = GOOD_BRIEF.replace(/## Decisions already made[^\n]*\n(?:- \*\*F\d[^\n]*\n)+\n/, '');
+  assert('T65 preparation: the brief without the section has no «## Decisions already made» nor any «F<n> ·»',
+    !NO_SECTION.includes('## Decisions already made') && !/\bF[123] ·/.test(NO_SECTION));
+  const vNoSection20 = v20(brief20('no-section', NO_SECTION));
+  assert('T65 (c) without «## Decisions already made»: REJECTED, the failure says MISSING and names F1 · F2 · F3',
+    vNoSection20.status === 1 && /field "## Decisions already made": MISSING, and it is where the owner's fixed rules go \(F1 · F2 · F3\)/.test(vNoSection20.stdout),
+    vNoSection20.stdout.slice(0, 900));
+
+  // (d) The escape hatch: `F2 — does not apply: <reason>` instead of the rule. ACCEPTS.
+  const NOT_APPLY = GOOD_BRIEF.replace(LINE_F2, '- F2 — does not apply: the lane only reads, it creates no test data');
+  const vNotApply = v20(brief20('not-apply', NOT_APPLY));
+  assert('T65 (d) with «F2 — does not apply: <reason>» instead of the rule: OK and exit 0',
+    vNotApply.status === 0 && /^OK — the brief/.test(vNotApply.stdout), vNotApply.stdout.slice(0, 400));
+  // ...also with a short dash and bold around it (the reason is still readable).
+  const NOT_APPLY_BOLD = GOOD_BRIEF.replace(LINE_F2, '- **F2 - does not apply:** investigation with no code, there is no data to fabricate');
+  const vBold = v20(brief20('not-apply-bold', NOT_APPLY_BOLD));
+  assert('  ...and with a short dash and bold («**F2 - does not apply:** reason») it also ACCEPTS',
+    vBold.status === 0 && /^OK — the brief/.test(vBold.stdout), vBold.stdout.slice(0, 400));
+
+  // (e) The declaration with an EMPTY reason: REJECTED with the exact fix.
+  for (const [name, line] of [['empty', '- F2 — does not apply:'], ['empty-bold', '- **F2 — does not apply:**   '], ['empty-spaces', '- F2 — does not apply:    ']]) {
+    const vEmpty = v20(brief20(`reason-${name}`, GOOD_BRIEF.replace(LINE_F2, line)));
+    assert(`T65 (e) «${line.trim()}» (empty reason): REJECTED and it asks for «F2 — does not apply: <reason>» with the reason written`,
+      vEmpty.status === 1 && /the fixed rule F2 is declared "does not apply" WITHOUT a reason or badly written/.test(vEmpty.stdout) &&
+      /Exact fix: "F2 — does not apply: <reason>"/.test(vEmpty.stdout), vEmpty.stdout.slice(0, 900));
+  }
+  // Several dashes in a row («F2 --- does not apply: reason») is not the form (Codex, round 1 of T65, MEDIUM).
+  const vThreeDashes = v20(brief20('three-dashes', GOOD_BRIEF.replace(LINE_F2, '- F2 --- does not apply: reason written')));
+  assert('  ...and «F2 --- does not apply: reason» (three dashes): REJECTED with the exact form',
+    vThreeDashes.status === 1 && /the fixed rule F2 is declared "does not apply" WITHOUT a reason or badly written/.test(vThreeDashes.stdout), vThreeDashes.stdout.slice(0, 900));
+  // The MARK followed by «does not apply» («F2 · does not apply: investigation») is neither the rule nor the exemption
+  // (Codex, round 3 of T65, MEDIUM): before, it counted as F2 present.
+  const vMarkNotApply = v20(brief20('mark-not-apply', GOOD_BRIEF.replace(LINE_F2, '- **F2 · does not apply:** investigation with no data')));
+  assert('  ...and «F2 · does not apply: reason» (the mark with «does not apply» after it): REJECTED, it does not count as F2 present',
+    vMarkNotApply.status === 1 && /the fixed rule F2 is declared "does not apply" WITHOUT a reason or badly written/.test(vMarkNotApply.stdout), vMarkNotApply.stdout.slice(0, 900));
+  // ...with any emphasis in front of the «does not apply», not only bold (Codex, round 4 of T65).
+  for (const [name, line] of [['italic', '- F2 · *does not apply: investigation*'], ['underscore', '- F2 · _does not apply: reason_'], ['no-emphasis', '- F2 · does not apply: reason']]) {
+    const v = v20(brief20(`mark-not-apply-${name}`, GOOD_BRIEF.replace(LINE_F2, line)));
+    assert(`  ...and «${line.slice(2)}»: REJECTED, it does not count as F2 present`,
+      v.status === 1 && /the fixed rule F2 is declared "does not apply" WITHOUT a reason or badly written/.test(v.stdout), v.stdout.slice(0, 900));
+  }
+  // A declaration with no dash or colon («F2 does not apply») is not valid either: the form is said.
+  const vNoForm = v20(brief20('not-apply-no-form', GOOD_BRIEF.replace(LINE_F2, '- F2 does not apply because yes')));
+  assert('  ...and «F2 does not apply because yes» (no dash or colon): REJECTED with the exact form',
+    vNoForm.status === 1 && /the fixed rule F2 is declared "does not apply" WITHOUT a reason or badly written/.test(vNoForm.stdout), vNoForm.stdout.slice(0, 900));
+
+  // (f) The marks INSIDE a code fence do not count: a quoted example is not a rule given.
+  const IN_FENCE = GOOD_BRIEF.replace(LINE_F2, '```\n' + LINE_F2 + '\n```');
+  const vFence = v20(brief20('in-fence', IN_FENCE));
+  assert('T65 (f) the mark «F2 ·» inside a code fence does NOT count: REJECTED for missing F2',
+    vFence.status === 1 && /the owner's fixed rule F2 is missing/.test(vFence.stdout), vFence.stdout.slice(0, 900));
+  // ...nor the WHOLE SECTION quoted inside a fence (Codex gpt-5.6-sol, round 1 of T65, HIGH): the
+  // heading inside a code block is not the section, and its example marks are not rules.
+  const SECTION_IN_FENCE = NO_SECTION.replace('## Lane size: **NORMAL**',
+    '```md\n## Decisions already made\n- F1 · example\n- F2 · example\n- F3 · example\n```\n\n## Lane size: **NORMAL**');
+  const vSectionInFence = v20(brief20('section-in-fence', SECTION_IN_FENCE));
+  assert('  ...and «## Decisions already made» with the three marks, all INSIDE a fence: REJECTED with MISSING (it is not the section)',
+    vSectionInFence.status === 1 && /field "## Decisions already made": MISSING/.test(vSectionInFence.stdout), vSectionInFence.stdout.slice(0, 900));
+  // ...nor a fence «closed» with a line that carries text after it («``` comment»): in Markdown that is
+  // content, the fence stays open and the marks that come later are still inside (Codex, round 3
+  // of T65, HIGH; fixed in `linesOutsideFence`).
+  const CLOSE_WITH_TEXT = NO_SECTION.replace('## Lane size: **NORMAL**',
+    '## Decisions already made\n```\nexample\n``` comment\n' + LINE_F2.replace('F2', 'F1') + '\n' + LINE_F2 + '\n' + LINE_F2.replace('F2', 'F3') + '\n```\n\n## Lane size: **NORMAL**');
+  const vCloseWithText = v20(brief20('close-with-text', CLOSE_WITH_TEXT));
+  assert('  ...and «``` comment» does NOT close the fence: the three marks that come after it are still inside, REJECTED (F1, F2, F3 missing)',
+    vCloseWithText.status === 1 && /the owner's fixed rules F1, F2, F3 are missing/.test(vCloseWithText.stdout), vCloseWithText.stdout.slice(0, 900));
+  // ...whereas the closing fence with only spaces after it («```   ») DOES close: the marks after it count.
+  const CLOSE_WITH_SPACES = CLOSE_WITH_TEXT.replace('``` comment\n', '```   \n').replace(LINE_F2.replace('F2', 'F3') + '\n```\n', LINE_F2.replace('F2', 'F3') + '\n');
+  const vCloseWithSpaces = v20(brief20('close-with-spaces', CLOSE_WITH_SPACES));
+  assert('  ...and «```   » (only spaces after it) DOES close the fence: the three marks after it count, OK and exit 0',
+    vCloseWithSpaces.status === 0 && /^OK — the brief/.test(vCloseWithSpaces.stdout), vCloseWithSpaces.stdout.slice(0, 600));
+  // ...and the other way round: an `## example` inside a fence BEFORE the real rules does not cut the section.
+  const CUT_IN_FENCE = GOOD_BRIEF.replace('## Decisions already made — not re-litigated, not invented\n',
+    '## Decisions already made — not re-litigated, not invented\n```\n## quoted heading example\n```\n');
+  const vCutInFence = v20(brief20('cut-in-fence', CUT_IN_FENCE));
+  assert('  ...and an «## example» inside a fence before F1 · F2 · F3 does NOT cut the section: OK and exit 0',
+    vCutInFence.status === 0 && /^OK — the brief/.test(vCutInFence.stdout), vCutInFence.stdout.slice(0, 600));
+  // ...and a mark in ANOTHER section does not count either: the block goes in «Decisions already made».
+  const OUTSIDE = NO_F2.replace('## NEVER YOURS\n', '## NEVER YOURS\n' + LINE_F2 + '\n');
+  const vOutside = v20(brief20('outside-section', OUTSIDE));
+  assert('  ...and «F2 ·» in ANOTHER section (NEVER YOURS) does not count either: REJECTED for missing F2',
+    vOutside.status === 1 && /the owner's fixed rule F2 is missing/.test(vOutside.stdout), vOutside.stdout.slice(0, 900));
+  // ...nor a MENTION in the middle of another sentence: the template itself names «`F1 ·`, `F2 ·`, `F3 ·`» in its
+  // explanation line, and copying it without the three rules cannot give green.
+  const MENTION = NO_F2.replace('## Decisions already made — not re-litigated, not invented\n',
+    '## Decisions already made — not re-litigated, not invented\n' +
+    '**Owner\'s fixed rules.** `validate --brief` demands the three by their mark (`F1 ·`, `F2 ·`, `F3 ·`).\n');
+  const vMention = v20(brief20('mention', MENTION));
+  assert('  ...and the MENTION «`F2 ·`» in the middle of a prose sentence does not count either: REJECTED for missing F2',
+    vMention.status === 1 && /the owner's fixed rule F2 is missing/.test(vMention.stdout), vMention.stdout.slice(0, 900));
+  // And the other way round: a mention of «does not apply» in the middle of another line is NOT a broken declaration if the rule
+  // is given with its mark on its own line (without this, «…unless F2 does not apply» rejected a correct brief).
+  const MENTION_NOT_APPLY = GOOD_BRIEF.replace('- **F3 · What the owner sees before the merge.**',
+    '- **F3 · What the owner sees before the merge.** (If F2 does not apply in your lane, say so.)');
+  const vMentionNotApply = v20(brief20('mention-not-apply', MENTION_NOT_APPLY));
+  assert('  ...and «(If F2 does not apply…)» in the middle of the F3 line, with F2 · given on its own: OK and exit 0',
+    vMentionNotApply.status === 0 && /^OK — the brief/.test(vMentionNotApply.stdout), vMentionNotApply.stdout.slice(0, 600));
+  // A rule given with its mark AND also declared broken on another line: the mark wins (it is not rejected).
+  const DOUBLE = GOOD_BRIEF.replace(LINE_F2, LINE_F2 + '\n- F2 — does not apply:');
+  const vDouble = v20(brief20('mark-and-broken', DOUBLE));
+  assert('  ...and «F2 ·» given and also an empty «F2 — does not apply:» on another line: the mark wins, OK and exit 0',
+    vDouble.status === 0 && /^OK — the brief/.test(vDouble.stdout), vDouble.stdout.slice(0, 600));
+  // Numbered instead of with a dash (`1. **F1 · …`): it is also an item that starts with the rule.
+  const NUMBERED = GOOD_BRIEF.replace('- **F1 · ', '1. **F1 · ').replace('- **F2 · ', '2. **F2 · ').replace('- **F3 · ', '3. **F3 · ');
+  const vNumbered = v20(brief20('numbered', NUMBERED));
+  assert('  ...and the three in a NUMBERED list («1. **F1 · …»): OK and exit 0',
+    vNumbered.status === 0 && /^OK — the brief/.test(vNumbered.stdout), vNumbered.stdout.slice(0, 600));
+
+  // (g) CRLF (this machine's trap): with Windows line endings the fixed-rules check
+  // still recognises the three marks (the «Decisions already made» failure does NOT show up). Exit 0 is not
+  // asserted: THIS synthetic CRLF brief was already rejected by HEAD's script for «## You are done
+  // when: no item with a recognizable bullet» (measured on 4-Nov with the clean copy of HEAD) —
+  // a pre-existing limit, unrelated to T65, noted in the report.
+  const vCRLF = v20(brief20('crlf', GOOD_BRIEF.replace(/\n/g, '\r\n')));
+  assert('T65 (g) the same brief with CRLF: the fixed-rules failure does NOT show up (the marks are read with \\r)',
+    !RE_MISSING.test(vCRLF.stdout) && !/field "## Decisions already made"/.test(vCRLF.stdout), vCRLF.stdout.slice(0, 400));
+  const vCRLFnoF2 = v20(brief20('crlf-no-f2', NO_F2.replace(/\n/g, '\r\n')));
+  assert('  ...and in CRLF WITHOUT F2 the fixed-rules failure DOES show up (the check is not turned off by \\r)',
+    vCRLFnoF2.status === 1 && /the owner's fixed rule F2 is missing/.test(vCRLFnoF2.stdout), vCRLFnoF2.stdout.slice(0, 600));
+
+  // (h) The other `validate` failures keep showing up the same with the check in place (they are not covered up).
+  assert('T65 (h) the BAD brief of block 26 still catches its five usual defects, and NOT the fixed-rules one',
+    vBad.status === 1 && !RE_MISSING.test(vBad.stdout) && /no item with a recognizable bullet/.test(vBad.stdout) &&
+    /it says neither NORMAL nor BIG/.test(vBad.stdout) && /it is unfilled/.test(vBad.stdout), vBad.stdout.slice(0, 900));
+
+  // MUTANT: without the call to the check, the brief WITHOUT F2 is accepted. If this did not
+  // go green-with-mutant, test (b) would be decoration.
+  const P20 = '  failures.push(...fixedRulesFailures(text));';
+  assert('T65 MUTANT preparation: the call to the check exists as is in validateBrief', source.includes(P20));
+  const m20 = path.join(dir20, 'm-no-fixed.js');
+  fs.writeFileSync(m20, source.replace(P20, '  /* MUTANT T65: without the fixed-rules check */'));
+  const vMut = v20(brief20('no-f2-mutant', NO_F2), m20);
+  assert('T65 MUTANT: without the check, the brief WITHOUT F2 is ACCEPTED (exit 0) — test (b) can fail',
+    vMut.status === 0 && /^OK — the brief/.test(vMut.stdout), vMut.stdout.slice(0, 400));
+  const vMutNoSection = v20(brief20('no-section-mutant', NO_SECTION), m20);
+  assert('  ...and the brief WITHOUT the section is also ACCEPTED with the mutant — test (c) can fail',
+    vMutNoSection.status === 0 && /^OK — the brief/.test(vMutNoSection.stdout), vMutNoSection.stdout.slice(0, 400));
+}
+// ===== T65-END =====
+
 /* ------------------------------ T58. macOS, SIMULATED (process.platform faked) */
 
 // Nobody who maintains this port has a Mac (2026-10-09). These checks run the
@@ -17751,6 +18573,609 @@ console.log('\nT58. macOS SIMULATED — case-insensitive paths (APFS) and orphan
     !!oB && Array.isArray(oB.calls) && oB.calls.length === 1 && oB.calls[0].bin !== '/bin/ps', JSON.stringify(oB));
   try { fs.rmSync(dir58, { recursive: true, force: true }); } catch { /* best effort */ }
 }
+
+/* ------------------------------ T60. WHICH REPOSITORY `gh -R` NAMES */
+
+// `git_permit` only looked at whether the option was there, not at what it said: with
+// the permit in force it warned about `-R <this very repo>` and kept quiet about a glued
+// `-Rother/repo`. Naming THIS repository is the same as naming nothing; naming another
+// one, or one that cannot be read, warns. The forms are the ones `gh` 2.89 accepts,
+// checked one by one with `gh pr status`, which only reads.
+console.log('\nT60. `gh -R` WITH THIS SAME REPO DOES NOT COUNT; WITH ANOTHER ONE IT WARNS, HOWEVER IT IS WRITTEN');
+{
+  const R60 = path.join(root, 'repo-60'), S60 = 'owner-session-60', NO60 = { ORCH_CONTROL_STATE: '' };
+  const THIS = 'one-org/one-repo', OTHER = 'other-org/other';
+  fs.mkdirSync(R60, { recursive: true }); git(['init', '-q', '.'], R60);
+  const origin60 = (url) => git(['config', 'remote.origin.url', url], R60);
+  origin60(`https://github.com/${THIS}.git`);
+  const ev60 = (extra, bin = HOOK) => fire({ cwd: R60, session_id: S60, ...extra }, bin, NO60);
+  const permit60 = (scope) => {
+    ev60({ hook_event_name: 'UserPromptSubmit', prompt: `/orq-${scope}-permit` });
+    return cli(['allow-git', '--scope', scope, '--order-from-owner', '10:00 go ahead'], R60, { ...NO60, CLAUDE_CODE_SESSION_ID: S60 }).stdout;
+  };
+  /** In ONE single event: how many of these commands go through with the permit and how many warn. */
+  const look60 = (commands, bin, extra) => {
+    const count = () => {
+      const L = readState(R60);
+      return [(L.events || []).filter((e) => e.type === 'git_with_permit').length, (L.alerts || []).filter((a) => a.gate === 'git_permit').length];
+    };
+    const [p0, a0] = count();
+    const r = ev60({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: commands.join(' ; ') }, ...extra }, bin);
+    const [p1, a1] = count();
+    return { pass: p1 - p0, warn: a1 - a0, txt: r.stdout };
+  };
+  const all60 = (name, commands, what) => {
+    const v = look60(commands);
+    const good = what === 'pass' ? v.pass === commands.length && v.warn === 0 : v.warn === commands.length && v.pass === 0;
+    const wrong = good ? [] : commands.filter((o) => (look60([o]).pass === 1) !== (what === 'pass'));
+    assert(name, good, `${v.pass} pass and ${v.warn} warn, out of ${commands.length} · wrong: ${wrong.join(' | ').slice(0, 500)}`);
+  };
+  /** The same option written in every form, with the two `gh` commands that need a permit. */
+  const forms60 = (r) => [`-R ${r}`, `-R${r}`, `-R=${r}`, `--repo ${r}`, `--repo=${r}`, `-R "${r.toUpperCase()}"`, `-R github.com/${r}`,
+    `-R https://github.com/${r}`, `-R https://github.com/${r}.git`, `-R git@github.com:${r}.git`]
+    .flatMap((f) => [`gh pr create ${f} --fill`, `gh pr merge 7 ${f} --squash`])
+    .concat([`gh pr create -dR ${r}`, `gh pr create -dR${r}`, `gh pr merge 7 -sR=${r}`, `gh -R ${r} pr create --fill`, `gh pr -R${r} merge 7`]);
+
+  ev60({ hook_event_name: 'PreToolUse', tool_name: 'Skill', tool_input: { skill: 'orq' } });
+  /* ---- (a) WITHOUT a permit: it always warns, and the text does not call this repository foreign ---- */
+  const none60 = (r) => look60([`gh pr create -R ${r} --title no-permit`]).txt;
+  const own60 = none60(THIS), foreign60 = none60(OTHER), unknown60 = none60('"$REPO"');
+  assert('T60 (a) no permit, `-R` with this same repo: it warns, and does NOT say it is another repository',
+    /no registered permit from the owner/.test(own60) && !/THAT repository/.test(own60), own60.slice(0, 400));
+  assert('  ...with another repo: it warns and says it is not the one of this orchestration',
+    /THAT repository/.test(foreign60) && /this is not the one of this orchestration/.test(foreign60), foreign60.slice(0, 400));
+  assert('  ...and with one that cannot be read (`-R "$REPO"`): it warns and says it CANNOT TELL',
+    /THAT repository/.test(unknown60) && /I cannot tell whether this is the one of this orchestration/.test(unknown60), unknown60.slice(0, 400));
+
+  /* ---- (b)-(e) WITH both permits, given with the usual key ---- */
+  const given60 = [permit60('git'), permit60('merge')];
+  assert('T60 CONTROL: both permits are granted', given60.every((t) => /git permit GRANTED: /.test(t)), given60.join(' ').slice(0, 300));
+  all60('T60 (b) this same repo, in 25 forms: it goes through with the permit, without a single warning', forms60(THIS), 'pass');
+  all60('T60 (c) another repo, in the same 25 forms: it always warns', forms60(OTHER), 'warn');
+  all60('T60 (d) and whatever looks like it, or cannot be told, warns too', [
+    `gh pr create -R ghe.company.com/${THIS}`, `gh pr create -R ${THIS}-2`, 'gh pr create -R one-org', 'gh pr create -R "$REPO"',
+    `gh pr create -R ${THIS} -R ${OTHER}`, `gh pr merge 7 --repo ${THIS} --repo=${OTHER}`,
+    `gh pr create --title "a title" -R${OTHER}`, `gh pr merge 7 -sb "some text" -R ${OTHER}`], 'warn');
+  all60('T60 (e) CONTROL: without `-R`, and with an `R` inside the value of ANOTHER option, they go through', [
+    'gh pr create --fill', 'gh pr create -tRelease', 'gh pr create -mRelease --fill', 'gh pr merge 7 -bReviewed --squash',
+    `gh pr create --title -R${OTHER} --fill`, `gh pr create -dt "-R ${OTHER}"`, `gh pr merge 7 --subject --repo=${OTHER}`, `gh pr merge 7 -b -R${OTHER}`], 'pass');
+
+  /* ---- (f)-(g) the `origin`, written in other ways or missing ---- */
+  for (const url of [`git@github.com:${THIS}.git`, `ssh://git@github.com/${THIS}.git`, `https://someone@github.com/${THIS}`]) {
+    origin60(url);
+    all60(`T60 (f) with the origin \`${url}\`: this repo goes through`, [`gh pr create -R ${THIS} --fill`, `gh pr merge 7 -R${THIS}`], 'pass');
+    all60('  ...and another one warns', [`gh pr create -R ${OTHER} --title "${url}"`], 'warn');
+  }
+  origin60('../remote.git');
+  all60('T60 (g) with an origin that is not on GitHub it cannot be told: it warns', [`gh pr create -R ${THIS} --title local`], 'warn');
+  git(['config', '--unset', 'remote.origin.url'], R60);
+  all60('  ...and with no origin, too', [`gh pr create -R ${THIS} --title none`], 'warn');
+  all60('  ...but without `-R` the permit still counts', ['gh pr create --fill --title none'], 'pass');
+  origin60(`https://github.com/${THIS}.git`);
+
+  /* ---- (h) what warns even with a permit keeps warning ---- */
+  const lane60 = look60([`gh pr merge 8 -R ${THIS}`], HOOK, { session_id: 'a-lane-60' });
+  assert('T60 (h) the merge from a lane warns all the same, whatever repo it names',
+    lane60.warn === 1 && lane60.pass === 0 && /belongs to the orchestrator/.test(lane60.txt), lane60.txt.slice(0, 300));
+
+  /* ---- MUTANT: without comparing with the `origin`, `-R` of another repo goes through quietly ---- */
+  const P60 = "    const foreign = typeof o.repo === 'string' && (named === null || named !== thisRepo);";
+  assert('mutant preparation (T60): the comparison with the origin exists as is', source.includes(P60));
+  const m60 = path.join(root, 'm-60.js');
+  fs.writeFileSync(m60, source.replace(P60, '    const foreign = false;   // MUTANT T60'));
+  const blind60 = look60(forms60(OTHER).map((o) => o + ' # mutant'), m60);
+  assert('MUTANT (T60) without comparing: the 25 of another repo go through quietly (and the tests above would see it)',
+    blind60.pass === 25 && blind60.warn === 0, `${blind60.pass} pass, ${blind60.warn} warn`);
+}
+// ===== T60-END =====
+
+/* ------------------------------ T61. THE SAME REPO, OPENED THROUGH ANOTHER PATH */
+
+// A folder can be written in several ways: through a link, by its short name
+// (`RUNNER~1`), with a lowercase drive letter or, on macOS, through `/var`. Comparing the
+// letters, the skill did not recognise what was its own. Everything comes in through
+// events, as in a real terminal; the only thing imitated is 40 days going by (the date of
+// the file). The forms run at the same time.
+console.log('\nT61. THE REPO OPENED THROUGH A LINK, BY ITS SHORT NAME OR WITH A LOWERCASE DRIVE IS THE SAME REPO');
+{
+  const { spawn } = await import('node:child_process');
+  const O61 = 'owner-61-0001', C61 = 'lane6100-0001', SUB61 = 'ag61one';
+  const try61 = async (tag, open, bin = HOOK) => {
+    const made = path.join(root, `repo-of-61-${tag}`); fs.mkdirSync(path.join(made, 'src'), { recursive: true });
+    const real = fs.realpathSync.native(made), W = path.join(path.dirname(real), `lane-61-${tag}`);
+    git(['init', '-q', '.'], real); git(['config', 'user.email', 't@t'], real); git(['config', 'user.name', 't'], real);
+    fs.writeFileSync(path.join(real, 'src', 'a.js'), 'const a = 1;\n');
+    fs.writeFileSync(path.join(real, 'specs-map.json'), JSON.stringify({ rules: [{ code: ['src/**'], spec: 'docs/a.md' }] }));
+    git(['add', '-A'], real); git(['commit', '-qm', 'one'], real); git(['worktree', 'add', '-q', W, '-b', 'lane'], real);
+    const P = open(real);   // the path the terminal opens the repo with
+    const run = (args, input) => new Promise((done) => {
+      const h = spawn(process.execPath, [bin, ...args], { cwd: P, windowsHide: true,
+        env: { ...process.env, ORCH_CONFIG: NO_CONFIG, CLAUDE_CONFIG_DIR: TOY_SETTINGS, ORCH_CONTROL_STATE: '',
+          ORCH_CODEX_CMD: 'codex-that-exists-nowhere-at-all' } });   // `review`, below, must never start the real one
+      let out = ''; h.stdout.on('data', (d) => { out += d; }); h.on('close', () => done(out));
+      h.stdin.on('error', () => {}); h.stdin.end(input ? JSON.stringify(input) : '');
+    });
+    const ev = (sid, extra) => run([], { cwd: P, session_id: sid, ...extra });
+    const write = (sid, file, text) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text);
+      return ev(sid, { hook_event_name: 'PostToolUse', tool_name: 'Write', tool_input: { file_path: file, content: text }, tool_response: {} });
+    };
+    const read = () => readState(real);
+    const load = () => ev(O61, { hook_event_name: 'PreToolUse', tool_name: 'Skill', tool_input: { skill: 'orq' } });
+    const r = { P, real };
+    await load();
+    // The orchestrator touches code in a lane's worktree.
+    r.brake = /PRODUCT CODE/.test(await ev(O61, { hook_event_name: 'PreToolUse', tool_name: 'Write',
+      tool_input: { file_path: path.join(W, 'src', 'b.js'), content: 'const b = 2;\n' } }));
+    // And by command, naming it by its real path.
+    r.brakeByCommand = /PRODUCT CODE/.test(await ev(O61, { hook_event_name: 'PreToolUse', tool_name: 'Bash',
+      tool_input: { command: `sed -i s/1/2/ "${path.join(real, 'src', 'a.js').replace(/\\/g, '/')}"` } }));
+    // A lane writes three handovers: one by its real path, another by both, and another ONLY by the terminal's.
+    const handover = (base, hour) => path.join(base, '.orchestrator', 'handovers', `HANDOVER-lane6100-20261110-${hour}.md`);
+    await write(C61, handover(real, '1100'), '# by the real path\n');
+    r.realHandover = (read().handovers || []).some((t) => /-1100\.md$/.test(t.path));
+    await write(C61, handover(P, '1200'), '# both ways\n');
+    await write(C61, handover(real, '1200'), '# both ways, corrected\n');
+    r.onlyOne = (read().handovers || []).filter((t) => /-1200\.md$/.test(t.path)).length === 1;
+    await write(C61, handover(P, '1000'), '# what is left to do\n');
+    // Its receipt, written twice (once per path), and a file that has a spec, by the real path.
+    await write(C61, path.join(real, '.orchestrator', 'receipts', 'T1.md'), '# receipt\n');
+    await write(C61, path.join(P, '.orchestrator', 'receipts', 'T1.md'), '# receipt, corrected\n');
+    r.receipt = (read().receipts_written || []).length === 1;
+    await write(C61, path.join(real, 'src', 'a.js'), 'const a = 3;\n');
+    r.spec = Object.keys(read().specs_pending || {}).some((k) => k.toLowerCase() === 'docs/a.md');
+    // The orchestrator writes a brief by the terminal's path —twice, once per path— and quotes it by the real one;
+    // its agent works on the real one.
+    const brief = ['# BRIEF T1', '', '## Where you work', `- Folder: ${P}`, '', '## Your files (EXCLUSIVE)', '- `src/a.js`', ''].join('\n');
+    await write(O61, path.join(real, '.orchestrator', 'briefs', 'BRIEF-T1.md'), brief);
+    await write(O61, path.join(P, '.orchestrator', 'briefs', 'BRIEF-T1.md'), brief);
+    r.oneBrief = (read().dispatches || []).length === 1;
+    const agent = { tool_name: 'Agent', tool_use_id: 'tu-61', tool_input: { description: 'lane 61',
+      prompt: `Your brief is at ${path.join(real, '.orchestrator', 'briefs', 'BRIEF-T1.md')}` } };
+    await ev(O61, { hook_event_name: 'PreToolUse', ...agent });
+    r.brief = Boolean(((read().launches || [])[0] || {}).brief);
+    await ev(O61, { hook_event_name: 'PostToolUse', ...agent,
+      tool_response: [{ type: 'text', text: `Async agent launched successfully.\nagentId: ${SUB61} (internal ID)` }] });
+    await ev(O61, { hook_event_name: 'PreToolUse', tool_name: 'Edit', agent_id: SUB61, agent_type: 'lane-lead',
+      tool_input: { file_path: path.join(real, 'src', 'a.js'), old_string: 'x', new_string: 'y' } });
+    const subs = (read().events || []).filter((e) => e.type === 'subagent_edit');
+    r.scope = subs.length === 1 && subs[0].data.delegation === 'accredited';
+    // 40 days go by. The lane is closed and the skill is loaded again, which is when it cleans.
+    const ago40 = new Date(Date.now() - 40 * 24 * 3600 * 1000);
+    fs.utimesSync(handover(real, '1000'), ago40, ago40);
+    await run(['close-lane', '--lane', 'lane6100']);
+    r.afterClose = fs.existsSync(handover(real, '1000'));
+    await load();
+    r.kept = fs.existsSync(handover(real, '1000'));
+    // `review --out` inside the repo, named by its real path: it has to refuse all the same.
+    r.refuses = /falls INSIDE the repo/.test(await run(['review', '--out', path.join(real, 'review.txt')]));
+    return r;
+  };
+  const short61 = (r) => (spawnSync('cmd.exe', ['/d', '/c', `for %I in ("${r}") do @echo %~sI`],
+    { encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true }).stdout || '').trim();
+  const link61 = (r) => { fs.symlinkSync(r, `${r}-link`, 'junction'); return `${r}-link`; };
+  const forms61 = [['normal', 'its normal path', (r) => r], ['link', 'a folder link', link61]];
+  if (process.platform === 'win32') {
+    forms61.push(['lowercase', 'the drive in lowercase', (r) => r[0].toLowerCase() + r.slice(1)]);
+    // Short names can be switched off per disk. If there are none here, it is said: it does not count as tested.
+    if (short61(root).includes('~')) forms61.push(['short', 'its short name', short61]);
+    else console.log('  NOTE  T61: this disk gives no short names (`RUNNER~1`): that form was NOT tested here');
+  }
+  const M61 = '      const real = fs.realpathSync.native(head);';
+  const m61 = path.join(root, 'm-61.js');
+  fs.writeFileSync(m61, source.replace(M61, '      const real = head;   // MUTANT T61: the path is compared as it was written'));
+  const t61 = Date.now();
+  const [mutated61, ...seen61] = await Promise.all([try61('mutant', link61, m61), ...forms61.map(([tag, , open]) => try61(tag, open))]);
+  forms61.forEach(([tag, how], i) => {
+    const r = seen61[i], d = JSON.stringify(r).slice(0, 500);
+    if (tag !== 'normal') assert(`T61 PREPARATION: opened through ${how}, the written path is not the real one`, r.P !== r.real, r.P);
+    assert(`T61 through ${how}: it warns if the orchestrator edits a lane's worktree`, r.brake, d);
+    assert('  ...and if it does so by command', r.brakeByCommand, d);
+    assert('  ...it notes a handover written by its real path', r.realHandover, d);
+    assert('  ...the same handover written both ways is ONE', r.onlyOne, d);
+    assert('  ...it notes the lane\'s receipt once, and asks for the spec of the code it touched', r.receipt && r.spec, d);
+    assert('  ...the same brief written both ways is ONE', r.oneBrief, d);
+    assert('  ...it recognises the brief quoted by the real path, and its agent inside its list', r.brief && r.scope, d);
+    assert('  ...an OPEN handover from 40 days ago is still there after closing the lane and loading the skill again', r.afterClose && r.kept, d);
+    assert('  ...and `review --out` inside the repo is refused', r.refuses, d);
+  });
+  assert('mutant preparation (T61): the line that looks for the real path exists as is', source.includes(M61));
+  assert('MUTANT (T61) comparing the letters: through a link it does not warn, does not note the handover and DELETES the open one',
+    !mutated61.brake && !mutated61.realHandover && !mutated61.kept, JSON.stringify(mutated61).slice(0, 500));
+  console.log(`  (${forms61.length + 1} repos at once, ${Math.round((Date.now() - t61) / 1000)} s)`);
+}
+// ===== T61-END =====
+
+/* ------------------------------ T62. THE PROOF OF THE RECEIPT IS RUN BY THE MACHINE */
+
+// `validate` looked at whether the proof was WRITTEN, not at whether it had run: a made-up
+// "`npm test` → 42 OK" went through. `scripts/prove.js` runs the gate and notes the code it
+// exited with and what the folder contained; `validate --receipt` compares it.
+console.log('\nT62. THE PROOF OF THE RECEIPT IS RUN BY `prove.js`, AND `validate` COMPARES IT WITH WHAT IS THERE');
+{
+  const PROVE = path.join(path.dirname(HOOK), 'prove.js');
+  const dir62 = path.join(root, 't62');
+  fs.mkdirSync(dir62, { recursive: true });
+  const r62 = path.join(dir62, 'repo');
+  const w62 = path.join(dir62, 'lane');   // a worktree, the way a real lane works
+  git(['init', '-q', r62], dir62); git(['config', 'user.email', 't@t'], r62); git(['config', 'user.name', 't'], r62);
+  const put = (rel, txt, base = w62) => { const p = path.join(base, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, txt); };
+  put('src/a.js', 'module.exports = 1;\n', r62); put('src/neighbour.js', '// from another lane\n', r62); put('CHANGELOG.md', '# x\n', r62);
+  git(['add', '-A'], r62); git(['commit', '-qm', 'base'], r62);
+  git(['worktree', 'add', '-q', '-b', 'lane-t62', w62], r62);
+  const proofs62 = path.join(r62, '.git', 'orchestrator-proofs');
+  const prove = (command, cwd = w62, lane = 'T62x') => spawnSync('node', [PROVE, '--lane', lane, '--command', command],
+    { cwd, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+  const trace62 = () => { try { return JSON.parse(fs.readFileSync(path.join(proofs62, 'T62x.json'), 'utf8')); } catch { return null; } };
+  const GATE_OK = 'node -e "console.log(41+1, String.fromCharCode(79,75))"', GATE_BAD = 'node -e "console.log(7); process.exit(3)"';
+  const ORDER62 = '- `node scripts/prove.js --lane T62x --command "' + GATE_OK.replace(/"/g, "'") + '"`';
+  const brief62 = (lines, name) => {
+    const p = path.join(dir62, `BRIEF-T62x-${name}.md`);
+    fs.writeFileSync(p, GOOD_BRIEF.replace(`- Folder: ${repo}`, `- Folder: ${w62}`)
+      .replace(PROVE_OK.slice(1).join('\n'), lines.join('\n')).replace('- the other thing too\n', ''));
+    return p;
+  };
+  const OTHER62 = ['- `the-review-skill` — before proposing anything'];
+  const bOrders = brief62([...OTHER62, ORDER62], 'orders');
+  const bOld = brief62(OTHER62, 'old');
+  const bNotApply = brief62([...OTHER62, '- prove — does not apply: there is no gate to run'], 'does-not-apply');
+  const receipt62 = (state = 'READY', diff = ' src/a.js | 1 +\n 1 file changed, 1 insertion(+)\n') => {
+    const p = path.join(dir62, 'RECEIPT-T62x.md');
+    fs.writeFileSync(p, ['# RECEIPT — T62x', '', '## STATE', state, '- Recommended next step: integrate', '',
+      '## CLAIMED RESULT', '- the thing works — proof: `node tests/x.mjs` → 42 OK [V]', '',
+      '## FILES CHANGED', '```', diff, '```', '', '## INPUTS USED', '- a', '',
+      '## CONSTRAINTS AND DEVIATIONS', '- none: honored', '', '## ASSUMPTIONS AND OPEN QUESTIONS', '- none', '',
+      '## ESCALATIONS', 'none', ''].join('\n'));
+    return p;
+  };
+  const v62 = (brief, rec, bin) => cli(['validate', '--lane', 'T62x', '--receipt', rec, '--brief', brief], w62, {}, bin);
+  const accepts = (r) => r.status === 0 && /^OK — the receipt/.test(r.stdout);
+  const quote = (r) => r.stdout.slice(0, 900) + (r.stderr || '').slice(0, 300);
+
+  // (a) WHAT IT LEAVES NOTED, and that its code is the command's.
+  put('src/a.js', 'module.exports = 2;\n');
+  const pBad = prove(GATE_BAD);
+  const tBad = trace62();
+  assert('T62 (a) `prove.js` exits with the command\'s code (3) and notes it',
+    pBad.status === 3 && tBad !== null && tBad.exit === 3 && tBad.command === GATE_BAD, pBad.status + ' ' + JSON.stringify(tBad) + pBad.stderr);
+  prove('node -e "for (let i = 0; i < 3000; i++) console.log(i, String.fromCharCode(120).repeat(9)); console.log(7 * 6, String.fromCharCode(69, 78, 68))"');
+  const lines62 = () => fs.readFileSync(path.join(proofs62, trace62().output), 'utf8').trimEnd().split(/\r?\n/);
+  const long62 = lines62();
+  assert('  ...it keeps the WHOLE output: 3,001 lines, from the first to the last', long62.length === 3001 && long62[0] === '0 xxxxxxxxx' && long62[3000] === '42 END',
+    `${long62.length} lines, the last: ${long62[long62.length - 1]}`);
+  const pOk = prove(GATE_OK);
+  const tOk = trace62();
+  assert('  ...with 0, it exits 0 and notes lane, commit, branch and folder', pOk.status === 0 && tOk !== null && tOk.exit === 0 && tOk.lane === 'T62x' &&
+    tOk.commit === git(['rev-parse', 'HEAD'], w62).trim() && tOk.branch === 'lane-t62' && path.resolve(tOk.folder) === path.resolve(w62), JSON.stringify(tOk) + pOk.stderr);
+  assert('  ...every run has its own `.log`: those of the two earlier ones are still there',
+    lines62().join() === '42 OK' && fs.readdirSync(proofs62).filter((n) => n.endsWith('.log')).length === 3, fs.readdirSync(proofs62).join(' '));
+  assert('  ...and it writes NOTHING in the lane\'s folder', git(['status', '--porcelain', '-uall'], w62).trim() === 'M src/a.js', git(['status', '--porcelain', '-uall'], w62));
+
+  // (b) With a good trace: it goes through, and shows which command ran and where its output is.
+  const vGood62 = v62(bOrders, receipt62());
+  assert('T62 (b) gate run, exited 0 and the code is the same: OK, and it says the command and its output',
+    accepts(vGood62) && vGood62.stdout.includes(GATE_OK) && vGood62.stdout.includes('.log') && !/WARNING:.*prove/.test(vGood62.stdout), quote(vGood62));
+
+  // (c) The code changed AFTER the proof, without a commit and with one.
+  put('src/a.js', 'module.exports = 3;\n');
+  const vChanged = v62(bOrders, receipt62());
+  assert('T62 (c) the code changed after proving: REJECTED, and it names the file',
+    vChanged.status === 1 && /changed after the proof/.test(vChanged.stdout) && vChanged.stdout.includes('src/a.js'), quote(vChanged));
+  git(['commit', '-qam', 'other code'], w62);
+  const vOtherSha = v62(bOrders, receipt62());
+  assert('T62 (c2) and with that change already in a commit (the branch\'s SHA is not the proved one): REJECTED all the same',
+    vOtherSha.status === 1 && /changed after the proof/.test(vOtherSha.stdout), quote(vOtherSha));
+
+  // (d) Proving and THEN committing the same thing does not force a repeat: the content is the proved one.
+  put('src/a.js', 'module.exports = 4;\n');
+  prove(GATE_OK);
+  git(['commit', '-qam', 'what was proved'], w62);
+  const vCommit = v62(bOrders, receipt62());
+  assert('T62 (d) a commit of EXACTLY what was proved: OK (it does not force a long suite to be repeated)', accepts(vCommit), quote(vCommit));
+
+  // (e) What is NOT this lane's code warns, it does not reject: a document, and a neighbour's file.
+  put('CHANGELOG.md', '# x\n- new\n'); put('src/neighbour.js', '// its owner touched it\n'); put('.orchestrator/notes.md', 'x\n');
+  const vDoc = v62(bOrders, receipt62('READY', ' src/a.js | 1 +\n CHANGELOG.md | 1 +\n .orchestrator/notes.md | 1 +\n 3 files changed, 3 insertions(+)\n'));
+  assert('T62 (e) afterwards only a document and ANOTHER lane\'s file changed: OK with a WARNING that names them',
+    accepts(vDoc) && /WARNING:[^\n]*CHANGELOG\.md/.test(vDoc.stdout) && /WARNING:[^\n]*src\/neighbour\.js/.test(vDoc.stdout), quote(vDoc));
+  assert('  ...and `.orchestrator/` (briefs, receipts) does not count', !/WARNING:[^\n]*notes\.md/.test(vDoc.stdout), quote(vDoc));
+  git(['checkout', '-q', '--', '.'], w62); fs.rmSync(path.join(w62, '.orchestrator'), { recursive: true, force: true });
+
+  // (f) The gate exited with something other than 0.
+  prove(GATE_BAD);
+  const vRed = v62(bOrders, receipt62('READY'));
+  assert('T62 (f) a READY receipt with the gate at 3: REJECTED, and it says the code', vRed.status === 1 && /exited with 3/.test(vRed.stdout), quote(vRed));
+  const vDev = v62(bOrders, receipt62('READY WITH DEVIATIONS'));
+  assert('  ...READY WITH DEVIATIONS: OK with a WARNING (a red that was already there is declared)', accepts(vDev) && /WARNING:[^\n]*exited with 3/.test(vDev.stdout), quote(vDev));
+
+  // (g) Proved in ANOTHER folder: it is not the lane's.
+  prove(GATE_OK, r62);
+  const vOtherDir = v62(bOrders, receipt62());
+  assert('T62 (g) the gate ran in another folder of the repo: REJECTED, and it says which', vOtherDir.status === 1 && /another folder/.test(vOtherDir.stdout), quote(vOtherDir));
+
+  // (h) A command other than the brief's: it is said (the orchestrator decides).
+  prove('node -e 0');
+  const vTrivial = v62(bOrders, receipt62());
+  assert('T62 (h) a command other than the brief\'s ran: OK with a WARNING that shows both',
+    accepts(vTrivial) && /WARNING:[^\n]*`node -e 0`/.test(vTrivial.stdout), quote(vTrivial));
+
+  // (m) Three ways a READY could go through without anybody having compared anything.
+  prove(GATE_OK);
+  const attributes62 = path.join(r62, '.git', 'info', 'attributes');   // a filter that fails: git cannot read `src/a.js`
+  fs.mkdirSync(path.dirname(attributes62), { recursive: true }); fs.writeFileSync(attributes62, 'src/a.js filter=broken\n');
+  git(['config', 'filter.broken.clean', 'exit 1'], r62); git(['config', 'filter.broken.required', 'true'], r62);
+  put('src/a.js', 'module.exports = 6;\n');
+  const vBlind = v62(bOrders, receipt62());
+  assert('T62 (m) the folder is there and git cannot read what it holds: REJECTED, it does not go through blind',
+    vBlind.status === 1 && /^\s+\d+\. .*did NOT check/m.test(vBlind.stdout), quote(vBlind));
+  fs.rmSync(attributes62);
+  prove(GATE_OK);
+  fs.rmSync(path.join(proofs62, trace62().output));
+  const vNoLog = v62(bOrders, receipt62());
+  assert('  ...the proof\'s `.log` is missing: REJECTED, and it does not promise an output that does not exist',
+    vNoLog.status === 1 && /there is no trace/.test(vNoLog.stdout) && !/Whole output/.test(vNoLog.stdout), quote(vNoLog));
+  // A repository inside the repo (a submodule) and a link are not files: touched BEFORE and AFTER proving, it shows.
+  const lib62 = path.join(w62, 'lib');
+  git(['init', '-q', lib62], w62); git(['config', 'user.email', 't@t'], lib62); git(['config', 'user.name', 't'], lib62);
+  const moveLib = (n) => { put('lib/x.js', `${n}\n`); git(['add', '-A'], lib62); git(['commit', '-qm', String(n)], lib62); };
+  moveLib(1); git(['add', 'lib'], w62); git(['commit', '-qm', 'with lib'], w62);
+  moveLib(2); prove(GATE_OK);
+  const dLib = ' lib | 2 +-\n src/a.js | 1 +\n 2 files changed, 2 insertions(+)\n';
+  const vLibSame = v62(bOrders, receipt62('READY', dLib));
+  moveLib(3);
+  const vLib = v62(bOrders, receipt62('READY', dLib));
+  assert('  ...a submodule that changes again after proving: REJECTED, and it names it (without changing it, OK)',
+    accepts(vLibSame) && vLib.status === 1 && /changed after the proof[^\n]*\blib\b/.test(vLib.stdout), quote(vLibSame) + quote(vLib));
+  let links62 = true;
+  git(['config', 'core.symlinks', 'true'], r62);
+  try { fs.symlinkSync('a.js', path.join(w62, 'src', 'link.js')); } catch { links62 = false; }
+  if (links62) {
+    const pointAt = (a) => { fs.rmSync(path.join(w62, 'src', 'link.js')); fs.symlinkSync(a, path.join(w62, 'src', 'link.js')); };
+    git(['add', '-A'], w62); git(['commit', '-qm', 'with a link'], w62);
+    pointAt('neighbour.js'); prove(GATE_OK);
+    const dLink = ' src/link.js | 2 +-\n src/a.js | 1 +\n 2 files changed, 2 insertions(+)\n';
+    git(['commit', '-qam', 'the proved link'], w62);
+    const vLinkSame = v62(bOrders, receipt62('READY', dLink));
+    pointAt('../CHANGELOG.md');
+    const vLink = v62(bOrders, receipt62('READY', dLink));
+    assert('  ...a symbolic link that changes again after proving: REJECTED, and it names it (a commit of what was proved, OK)',
+      accepts(vLinkSame) && vLink.status === 1 && /changed after the proof[^\n]*src\/link\.js/.test(vLink.stdout), quote(vLinkSame) + quote(vLink));
+  } else console.log('  NOT CHECKED  T62 (m) symbolic links: this machine does not let me create them. On macOS and Linux it is checked.');
+
+  // (i) WITHOUT a trace: it is only demanded if the brief ordered it, and only from whoever says READY.
+  fs.rmSync(proofs62, { recursive: true, force: true });
+  const vNone = v62(bOrders, receipt62());
+  assert('T62 (i) the brief orders `prove.js` and there is no trace: REJECTED, and it gives the order', vNone.status === 1 && /there is no trace/.test(vNone.stdout) && /prove\.js --lane T62x/.test(vNone.stdout), quote(vNone));
+  const vBlocked = v62(bOrders, receipt62('BLOCKED'));
+  assert('  ...a BLOCKED receipt is not rejected over that: WARNING', accepts(vBlocked) && /WARNING:[^\n]*there is no trace/.test(vBlocked.stdout), quote(vBlocked));
+  const vOld = v62(bOld, receipt62());
+  assert('  ...a brief from BEFORE, which did not order it: OK with a WARNING (lanes already dispatched do not break)', accepts(vOld) && /WARNING:[^\n]*prove\.js/.test(vOld.stdout), quote(vOld));
+  const vNotApply = v62(bNotApply, receipt62());
+  assert('  ..."prove — does not apply: <reason>" in the brief: OK and no warning', accepts(vNotApply) && !/WARNING:[^\n]*prove/.test(vNotApply.stdout), quote(vNotApply));
+  fs.mkdirSync(proofs62, { recursive: true }); fs.writeFileSync(path.join(proofs62, 'T62x.json'), '{ "exit": 0 }');
+  const vTyped = v62(bOrders, receipt62());
+  assert('T62 (j) a trace typed by hand (`{ "exit": 0 }`): REJECTED, it cannot be read', vTyped.status === 1 && /trace/.test(vTyped.stdout), quote(vTyped));
+
+  // (k) THE BRIEF demands it: the order, or "prove — does not apply: <reason>".
+  const b62 = (p, bin) => cli(['validate', '--brief', p, '--lane', 'T62x'], w62, {}, bin);
+  const bNone = b62(bOld);
+  assert('T62 (k) a brief WITHOUT the order to run `prove.js`: REJECTED, and it pastes the two valid forms', bNone.status === 1 && /BRIEF REJECTED/.test(bNone.stdout) &&
+    /prove\.js" --lane/.test(bNone.stdout) && bNone.stdout.includes('- prove — does not apply: <reason>'), quote(bNone));
+  const noSection62 = path.join(dir62, 'BRIEF-T62x-no-section.md');
+  fs.writeFileSync(noSection62, GOOD_BRIEF.replace(PROVE_OK.join('\n') + '\n\n', ''));
+  const bNoSection = b62(noSection62);
+  assert('  ...and without the whole section: REJECTED, and it says it is MISSING', bNoSection.status === 1 &&
+    /field "## Skills and tools you HAVE to use": MISSING/.test(bNoSection.stdout), quote(bNoSection));
+  for (const [n, p] of [['with the order', bOrders], ['with "prove — does not apply: <reason>"', bNotApply],
+    ['with the order as the template writes it, `<…>` gaps included', brief62(['- `prove.js` — your final gate:', '  `node "<ORQ>/scripts/prove.js" --lane T<n> --command "<your gate>"`'], 'template')],
+    ['with the order inside a code fence', brief62(['```', 'node scripts/prove.js --lane T62x --command "npm test"', '```'], 'fence')]]) {
+    const v = b62(p); assert(`  ...${n}: OK`, v.status === 0 && /^OK — the brief/.test(v.stdout), quote(v));
+  }
+  const not62 = { mention: '- Do not run `node scripts/prove.js --lane T62x --command "npm test"`, do it by hand.', gap: '- prove — does not apply: <reason>', empty: '- prove — does not apply:' };
+  const slipped62 = Object.keys(not62).filter((n) => b62(brief62([...OTHER62, not62[n]], n)).status !== 1);
+  assert('  ...a line that FORBIDS it, and "does not apply" with no reason or with the gap unfilled: REJECTED all three', slipped62.length === 0, slipped62.join(' · '));
+  const impossible62 = ['--lane', '--lane X --command "npm test"', '--lane T62x', '--lane T62x --command ""'].filter((rest, i) =>
+    b62(brief62([...OTHER62, `- \`node scripts/prove.js ${rest}\``], `impossible-${i}`)).status !== 1);
+  assert('  ...with no lane, with one that is not valid or with no command: REJECTED in all four cases', impossible62.length === 0, `accepted: ${impossible62.join(' · ')}`);
+
+  // (l) Misuse: it says what is missing and notes nothing.
+  const snap62 = () => fs.readdirSync(proofs62).map((n) => `${n}\n${fs.readFileSync(path.join(proofs62, n), 'utf8')}`).join('\n');
+  const before62 = snap62();
+  const pUse = spawnSync('node', [PROVE, '--lane', '../x', '--command', 'node -e 0'], { cwd: w62, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+  const pNo = spawnSync('node', [PROVE, '--lane', 'T62x'], { cwd: w62, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+  assert('T62 (l) a lane with a path, or no command: exit 2, usage, and it writes nothing', pUse.status === 2 && pNo.status === 2 && /usage:/.test(pNo.stderr) &&
+    snap62() === before62, `${pUse.status} ${pNo.status} ${pNo.stderr.slice(0, 200)}`);
+
+  // (o) FALSE GREENS that `prove.js` does not run: a shell exits with the code of the LAST thing.
+  const withShell = (command, shell) => {
+    const env = { ...process.env }; delete env.SHELL; if (shell) env.SHELL = shell;
+    return spawnSync('node', [PROVE, '--lane', 'T62x', '--command', command], { cwd: w62, encoding: 'utf8', windowsHide: true, timeout: 30000, env });
+  };
+  const RED62 = 'node -e "process.exit(3)"', beforeO = snap62();
+  const slip = [' | node -e 0', ' > o.out 2>&1; echo EXIT', '\nnode -e 0', ' & node -e 0', ' || node -e 0'].filter((behind) => {
+    const r = withShell(RED62 + behind); return r.status !== 2 || !/the code of the last thing/.test(r.stderr);
+  });
+  assert('T62 (o) a gate with something behind it (`|`, `;`, another line, `&`, `||`): it does not run it, says why and notes nothing',
+    slip.length === 0 && snap62() === beforeO, JSON.stringify(slip));
+  // …nor hidden in the quotes of a shell inside it: what they hold is run too, and it exits the same way.
+  const hidden = ['sh -c "node -e 0; true"', "bash -lc 'node -e 0 | cat'", 'cmd /c "exit /b 3 & exit /b 0"', 'pwsh -NoProfile -ExecutionPolicy Bypass -Command "npm test; exit 0"',
+    'docker exec db sh -c "npm test || true"', 'bash -c "sh -c \\"false; true\\""', 'bash -c "npm test\nexit 0"', '"C:\\Program Files\\Git\\bin\\bash.exe" -c "false; true"',
+    'npm test;sh -c "node -e 0"', 'npm test\nsh -c "node -e 0"',
+    'sh -cx "false; true"', 'bash -cl "false; true"', 'bash -c -e "false; true"', 'bash --norc -o pipefail -c "npm test; true"', 'cmd //c "exit /b 3 & exit /b 0"',
+    'cmd /d/s/c "exit /b 3 & exit /b 0"', 'cmd.exe /v:on /c "exit /b 3 & exit /b 0"', 'powershell "npm test; exit 0"', "pwsh -c 'npm test | tail'",
+    'bash -c "cd "$DIR" && npm test; echo EXIT=$?"', 'cmd /c "find "zz" nul || ver"', 'powershell -NoProfile -Command "npm test; exit 0" 2>&1', '$SHELL -c "false; true"', '%ComSpec% /c "exit /b 3 & ver"'].filter((c) => {
+    const r = withShell(c); return r.status !== 2 || !/the code of the last thing/.test(r.stderr);
+  });
+  assert('  ...nor hidden in the quotes of a nested shell (`sh -c`, `cmd /c`, `pwsh -Command`…): none of the twenty-four runs, and nothing is noted',
+    hidden.length === 0 && snap62() === beforeO, JSON.stringify(hidden));
+  const pNested = withShell(process.platform === 'win32' ? 'cmd /d /c "node -e 0 && exit 5"' : 'sh -c "true && exit 5"');
+  const pText = withShell('node -e "process.exit(\'sh -c a;b\'.length - 3)"');
+  const pFolder = withShell('node -e "process.exit(7)" ./cmd/server -run "A|B"');   // a folder called `cmd` is not the shell
+  assert('  ...a nested shell joined with `&&` does run, and so does a text (or a folder) that only names one: each exits with its own code',
+    pNested.status === 5 && pText.status === 6 && pFolder.status === 7, `${pNested.status} ${pText.status} ${pFolder.status} ${pNested.stderr} ${pText.stderr} ${pFolder.stderr}`);
+  const pJoined = withShell('node -e "process.exit(\'a|b;c\'.length - 5)" 2>&1 && node -e "process.exit(5)"'), pShort = withShell(`${RED62} && node -e 0`);
+  assert('  ...with `&&`, a `2>&1` and symbols between quotes it does: it exits with the first red', pJoined.status === 5 && pShort.status === 3, `${pJoined.status} ${pShort.status} ${pJoined.stderr}`);
+  const SINGLES = "node -e 'process.exit(3)'";
+  const pSingles = withShell(SINGLES);
+  assert('  ...single quotes without `SHELL`: `cmd` does not understand them and gave 0. On Windows it does not run it; elsewhere it exits 3',
+    process.platform === 'win32' ? pSingles.status === 2 && /single quotes/.test(pSingles.stderr) : pSingles.status === 3, `${pSingles.status} ${pSingles.stderr}`);
+  if (process.platform === 'win32') {   // `SHELL` can also say `cmd`
+    const beforeCmd = snap62(), pCmd = withShell(SINGLES, process.env.ComSpec);
+    assert('  ...nor if it is `SHELL` that points at `cmd`: it does not run it and notes nothing', pCmd.status === 2 && /single quotes/.test(pCmd.stderr) && snap62() === beforeCmd, `${pCmd.status} ${pCmd.stderr}`);
+    const pSlashes = withShell(RED62, process.env.ComSpec.replace(/\\/g, '/'));
+    assert('  ...and with `cmd` written with forward slashes the gate really runs', pSlashes.status === 3, `${pSlashes.status} ${pSlashes.stderr}`);
+  }
+  const bash62 = process.platform === 'win32' ? path.join(git(['--exec-path'], w62).trim(), '..', '..', '..', 'bin', 'bash.exe') : '/bin/bash';
+  if (fs.existsSync(bash62)) {
+    const pBash = withShell(SINGLES, bash62);
+    assert('  ...and with `SHELL`, the shell of whoever launches it, it exits 3', pBash.status === 3, `${pBash.status} ${pBash.stderr}`);
+    const pDeep = withShell(`"${bash62.replace(/\\/g, '/')}" -c "node -e \\"process.exit('a;b|c'.length)\\" && node -e 0" 2>&1 && node -e "process.exit('b;c'.length)"`, bash62);
+    assert('  ...and a text quoted INSIDE the nested shell, or after it, is still text: it runs and exits with its code (5)', pDeep.status === 5, `${pDeep.status} ${pDeep.stderr}`);
+  } else console.log(`  NOT CHECKED  T62 (o) with bash: it is not at ${bash62}`);
+
+  // MUTANT: without comparing the content, code changed after proving GOES THROUGH. Otherwise (c) would be decoration.
+  const P62 = '  const changed = [...new Set([...before.keys(), ...now.keys()])].filter((q) => before.get(q) !== now.get(q)).sort((a, b) => (a < b ? -1 : 1));';
+  assert('T62 preparation of the MUTANT: the comparison exists as is', source.includes(P62));
+  const m62 = path.join(dir62, 'm-no-compare.js');
+  fs.writeFileSync(m62, source.replace(P62, '  const changed = []; /* MUTANT T62 */'));
+  prove(GATE_OK); put('src/a.js', 'module.exports = 5;\n');
+  const vMut62 = v62(bOrders, receipt62(), m62);
+  assert('T62 MUTANT: without the comparison, (c) is ACCEPTED — the test can fail', accepts(vMut62) && v62(bOrders, receipt62()).status === 1, quote(vMut62));
+
+  // (n) A worktree MOVED elsewhere is still the lane's: what is compared is what there is where it lives now.
+  const fromRoot = () => cli(['validate', '--lane', 'T62x', '--receipt', receipt62(), '--brief', bOrders], r62, {});
+  git(['rm', '-q', '--cached', 'lib'], w62); fs.rmSync(lib62, { recursive: true, force: true });   // git does not move a worktree with submodules
+  git(['commit', '-qam', 'without lib'], w62);
+  prove(GATE_OK);
+  const other62 = path.join(dir62, 'lane-moved');
+  git(['worktree', 'move', w62, other62], r62);
+  const vMoved = fromRoot();
+  put('src/a.js', 'module.exports = 7;\n', other62);
+  const vMovedChanged = fromRoot();
+  assert('T62 (n) `git worktree move` after proving: if the code changes there, REJECTED; if not, it does not complain',
+    !/after the proof/.test(vMoved.stdout) && vMovedChanged.status === 1 && /changed after the proof[^\n]*src\/a\.js/.test(vMovedChanged.stdout), quote(vMoved) + quote(vMovedChanged));
+  // And a folder ALREADY REMOVED (the worktree taken away after integrating) is not a trap: there is nothing to compare with, and it warns.
+  git(['worktree', 'remove', '--force', '--force', other62], r62);
+  const vRemoved = fromRoot();
+  assert('T62 (n) the lane\'s worktree was already removed: a WARNING that it was not compared, not a rejection over that',
+    /WARNING:[^\n]*did NOT check/.test(vRemoved.stdout) && !/^\s+\d+\. .*did NOT check/m.test(vRemoved.stdout), quote(vRemoved));
+}
+// ===== T62-END =====
+
+/* ------------------------------ T63. THE SECTIONS THAT `review --brief` READS */
+
+// The three sections `review` extracts come out of ONE list, and `validate --brief` demands
+// them. Before, a brief without «What you do» passed `validate`, and `review` answered
+// "INCOMPLETE BRIEF" with the lane already working.
+console.log('\nT63. `validate --brief` DEMANDS THE SECTIONS THAT `review --brief` READS');
+{
+  const dir63 = path.join(root, 't63');
+  fs.mkdirSync(dir63, { recursive: true });
+  const v63 = (name, text, bin) => {
+    const p = path.join(dir63, `BRIEF-T63-${name}.md`); fs.writeFileSync(p, text);
+    return cli(['validate', '--brief', p, '--lane', 'T63'], repo, {}, bin);
+  };
+  const WHAT = WHAT_YOU_DO_OK.join('\n') + '\n';
+  const good63 = v63('good', GOOD_BRIEF);
+  assert('T63 (a) CONTROL: with the three sections, OK and exit 0', GOOD_BRIEF.includes(WHAT) && good63.status === 0 && /^OK — the brief/.test(good63.stdout), good63.stdout.slice(0, 400));
+  const missing63 = v63('missing', GOOD_BRIEF.replace(WHAT + '\n', ''));
+  assert('T63 (b) without «What you do — and what you do NOT»: REJECTED, MISSING, and that `review --brief` needs it',
+    missing63.status === 1 && /field "## What you do — and what you do NOT": MISSING, and `review --brief` needs it/.test(missing63.stdout), missing63.stdout.slice(0, 900));
+  const empty63 = v63('empty', GOOD_BRIEF.replace(WHAT, WHAT_YOU_DO_OK[0] + '\n'));
+  assert('  ...and with it EMPTY: REJECTED, "it is EMPTY"',
+    empty63.status === 1 && /field "## What you do — and what you do NOT": it is EMPTY/.test(empty63.stdout), empty63.stdout.slice(0, 900));
+  // THE SAME LIST, not a copy: with one more section in it, `validate` demands it at once.
+  const L63 = "const REVIEW_BRIEF_SECTIONS = ['What you do — and what you do NOT', 'Decisions already made', 'You are done when'];";
+  assert('T63 preparation: there is one single list, and `review` uses it (`const sections = REVIEW_BRIEF_SECTIONS`)',
+    source.includes(L63) && source.includes('const sections = REVIEW_BRIEF_SECTIONS'));
+  const m63 = path.join(dir63, 'm-longer-list.js');
+  fs.writeFileSync(m63, source.replace(L63, L63.replace("'You are done when']", "'You are done when', 'Ghost section']")));
+  const list63 = v63('longer-list', GOOD_BRIEF, m63);
+  assert('T63 (c) with a «Ghost section» added to the list of `review`, `validate` demands it: REJECTED, naming it',
+    list63.status === 1 && /field "## Ghost section": MISSING/.test(list63.stdout), list63.stdout.slice(0, 600));
+}
+// ===== T63-END =====
+
+/* ------------------------------ T64. THE KEY IS NOTED WHERE THE SESSION IS */
+
+// The hook notes `/orq-git-permit` in the ledger of the repo where the SESSION is, and
+// `allow-git` looks for it in the one of the repo it is run from. If they are not the same,
+// the key "gets lost", and `NOT GRANTED` did not say where it had looked.
+console.log('\nT64. THE KEY IS NOTED WHERE THE SESSION IS: `allow-git` SAYS WHICH LEDGER IT LOOKED IN');
+{
+  const A64 = path.join(root, 'repo-t64-a'), B64 = path.join(root, 'repo-t64-b'), S64 = 'owner-session-t64';
+  for (const r of [A64, B64]) { fs.mkdirSync(r, { recursive: true }); git(['init', '-q', '.'], r); }
+  const subA64 = path.join(A64, 'sub');
+  fs.mkdirSync(subA64, { recursive: true });
+  const ledger64 = (r) => path.join(r, '.git', 'orchestrator-state.json');
+  const read64 = (r) => JSON.parse(fs.readFileSync(ledger64(r), 'utf8'));
+  const orders64 = (r, command) => (read64(r).human_orders || []).filter((o) => o && (!command || o.command === command)).length;
+  const permit64 = (r, scope) => Boolean((read64(r).git_permits || {})[scope]);
+  const cli64 = (args, r) => {
+    const x = cli(args, r, { CLAUDE_CODE_SESSION_ID: S64, ORCH_CONTROL_STATE: '' });
+    return { code: x.status, out: (x.stdout || '') + (x.stderr || '') };
+  };
+  /** The owner's key with the session in `r` (cwd of the event and of the process = `r`). */
+  const type64 = (r, command) => spawnSync('node', [HOOK], {
+    input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: r, session_id: S64, prompt: command }),
+    cwd: r, encoding: 'utf8', windowsHide: true, timeout: 30000,
+    env: { ...process.env, ORCH_CONFIG: NO_CONFIG, CLAUDE_CONFIG_DIR: TOY_SETTINGS, ORCH_CONTROL_STATE: '' },
+  });
+  const norm64 = (s) => String(s).replace(/\\/g, '/').toLowerCase();
+  for (const r of [A64, B64]) {
+    cli64(['start'], r);
+    const L = read64(r); L.owner_session = S64; fs.writeFileSync(ledger64(r), JSON.stringify(L));
+  }
+  for (const scope of ['git', 'merge']) {
+    const command = `/orq-${scope}-permit`;
+    type64(B64, command);
+    assert(`T64 (a) CONTROL: ${command} typed with the session in B is noted in B's ledger, not in A's`,
+      orders64(B64, command) === 1 && orders64(A64, command) === 0, `B=${orders64(B64, command)} A=${orders64(A64, command)}`);
+    // Run from a SUBFOLDER of A: that way the cwd is not contained in the ledger's path and its assertion proves something by itself.
+    const inA = cli64(['allow-git', '--scope', scope, '--order-from-owner', '10:35 key in B'], subA64);
+    assert(`T64 (b) \`allow-git --scope ${scope}\` run in A: NOT GRANTED, and it NAMES A's ledger, which is where it looked`,
+      inA.code === 1 && /NOT GRANTED/.test(inA.out) && inA.out.includes(command) && norm64(inA.out).includes(norm64(ledger64(A64))), inA.out.slice(0, 700));
+    assert('  ...and the folder it was run from, and why (the key is noted where the session is)',
+      norm64(inA.out).includes('command run from ' + norm64(subA64)) && /where the session is/i.test(inA.out), inA.out.slice(0, 700));
+    assert('  ...it does not name B, B\'s key is still there unspent, and neither A nor B is left with the permit',
+      !norm64(inA.out).includes(norm64(B64)) && orders64(B64, command) === 1 && !permit64(A64, scope) && !permit64(B64, scope), inA.out.slice(0, 700));
+  }
+  type64(A64, '/orq-git-permit');
+  const okA = cli64(['allow-git', '--scope', 'git', '--order-from-owner', '10:58 key in A'], A64);
+  assert('T64 (c) POSITIVE CONTROL: key in A and `allow-git` in A → GRANTED, and the key is spent',
+    okA.code === 0 && /git permit GRANTED: git/.test(okA.out) && permit64(A64, 'git') && orders64(A64, '/orq-git-permit') === 0, okA.out.slice(0, 400));
+}
+// ===== T64-END =====
+
+/* ------------------------------ T66. THE PROGRAM'S GIT DOES NOT LOCK THE INDEX */
+
+// `git status` holds `index.lock` while it looks for new files, to save what it has refreshed. The program cuts
+// its git at 3 s: in a repo that takes longer the lock was left behind, and the person's next `git add` said
+// "Unable to create index.lock: File exists" until somebody deleted it by hand. Here it is seen without waiting
+// for the cut: whoever takes the lock REWRITES the index when a file has a new date and the same content.
+console.log('\nT66. THE PROGRAM\'S GIT DOES NOT LOCK THE INDEX');
+{
+  const r66 = path.join(root, 'repo-t66'), S66 = 'owner-session-t66';
+  fs.mkdirSync(r66, { recursive: true });
+  git(['init', '-q', '.'], r66); git(['config', 'user.email', 't@t'], r66); git(['config', 'user.name', 't'], r66);
+  fs.writeFileSync(path.join(r66, 'a.txt'), 'same content\n'); git(['add', '-A'], r66); git(['commit', '-qm', 'base'], r66);
+  const env66 = { ...process.env, ORCH_CONFIG: NO_CONFIG, CLAUDE_CONFIG_DIR: TOY_SETTINGS, ORCH_CONTROL_STATE: '', CLAUDE_CODE_SESSION_ID: S66 };
+  delete env66.GIT_OPTIONAL_LOCKS;
+  cli(['start'], r66, { CLAUDE_CODE_SESSION_ID: S66, ORCH_CONTROL_STATE: '' });
+  const index66 = () => fs.readFileSync(path.join(r66, '.git', 'index')).toString('base64');
+  let day66 = 0;
+  const newDate = () => { const d = new Date(Date.UTC(2020, 0, ++day66)); fs.utimesSync(path.join(r66, 'a.txt'), d, d); return index66(); };
+  const before66 = newDate();
+  const compact66 = spawnSync('node', [HOOK], { cwd: r66, encoding: 'utf8', windowsHide: true, timeout: 60000, env: env66,
+    input: JSON.stringify({ hook_event_name: 'PreCompact', cwd: r66, session_id: S66, trigger: 'auto' }) });
+  const sheet66 = path.join(r66, '.git', 'orchestrator-handoff.md');
+  assert('T66 (a) the handoff sheet is written (it looks at `git status` and `git diff`) and the index is left as it was',
+    compact66.status === 0 && fs.existsSync(sheet66) && index66() === before66, `exit ${compact66.status}, sheet ${fs.existsSync(sheet66)}, index ${index66() === before66 ? 'the same' : 'REWRITTEN'}`);
+  const control66 = newDate();
+  execFileSync('git', ['status', '--short'], { cwd: r66, windowsHide: true, stdio: 'ignore', env: env66 });
+  assert('T66 (b) CONTROL: a `git status` by hand does rewrite it — (a) can fail', index66() !== control66);
+}
+// ===== T66-END =====
 
 /* ------------------------------------------------------------------- closing */
 
