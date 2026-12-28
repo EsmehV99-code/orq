@@ -2,6 +2,39 @@
 
 What you will notice in each release, in plain words, written for the person who uses the skill.
 
+## 1.3.0 — 2026-12-28 — the proof of a receipt is run by the machine
+
+**What you have to do:** update (`claude plugin update orq@orq`, or `git pull` and `/orq-install`). From now on every new brief carries one more line: the order to run its gate with `prove.js` (it is in `references/brief-template.md`), or `prove — does not apply: <reason>`. Briefs already handed out keep working: they only get a warning.
+
+### New
+
+- **A typed "42 OK" is no longer enough.** `validate` looked at whether the proof was *written* in the receipt, not at whether it had *run*. Now the lane runs its final gate with `scripts/prove.js`, which notes the code it exited with and which code it proved, and `validate --receipt` rejects a READY with no trace, with the gate in red, proved in another folder, or whose code changed afterwards. Committing what was already proved is not a change. It is not a signature: whoever wants to forge the trace can.
+- **`prove.js` does not run a gate that would lie.** `npm test | tail`, `npm test; echo EXIT=$?` or `npm test || true` exit with the code of the last thing, so a red suite looks green, also inside a `bash -c "…"`. It says so and runs nothing. On Windows without Git Bash, the same with single quotes (`cmd` does not understand them).
+- **A brief is checked against more.** `validate --brief` demands the owner's three fixed rules (F1 reproduce before fixing, F2 test data only through the screens, F3 the owner sees it before the merge; or "does not apply" with its reason) and the sections `review --brief` reads: before, a brief passed and then `review` answered "INCOMPLETE BRIEF" with the lane already working.
+- **A new warning, `global_resource`:** a lane shuts down Docker or WSL for the whole machine, not only its own. It warns, it does not block. What it does not see is in its row of `references/control-phase-1-and-2.md`.
+- **The model's window is yours to set:** `model_window_tokens` in `orchestrator.config.json` (1,000,000 by default). With a 200k model the percentages on the board and in the warnings were wrong.
+- **`install.js --check` says which programs are missing** (`node` and `git` are needed; `gh` and `codex` are optional) and what stops working without each. It installs none of them. The README explains it in "What you need".
+- **`review` asks for property-based tests** when the change touches money, states or permissions.
+
+### Fixed
+
+- **On macOS a long output was cut at 8 KB** when it went through a pipe: a terminal could come back from compacting with half its handover sheet, with no warning. The programs no longer end with `process.exit()`.
+- **`gh -R <this very repo>` was taken for another repository.** With the merge permit given, it warned all the same; and a glued `-Rother/repo` went by unseen. Now it is compared with the `origin`. What it does not look at: `GH_REPO=… gh pr …` and `gh pr merge <address>`.
+- **The same repo opened through a link, by its short name (`RUNNER~1`) or with a lowercase drive letter was a different repo** for the edit brake, the handovers and the receipts. Paths are now compared by the folder they lead to.
+- **Two hooks at once could lose a handover** when moving the ones kept in the old folder. Each file is now claimed by one of them first.
+- **In a big repo, your `git add` could fail with "Unable to create index.lock: File exists".** The hook runs `git status` and cuts it at 3 seconds; cut halfway, it left the index locked until somebody deleted that file by hand. Its git no longer takes that lock.
+- **`close` said "no receipt: T15" with the receipt in place** when it was named like its brief (`T15-table.md`). It now counts, and `evidence.js` archives it too.
+- **`NOT GRANTED` says which ledger it looked in.** The owner's keystroke is noted in the repo where their session is; if the command ran from another one, the key was "lost" and nothing said why. The two permit commands now check it first.
+- **The brief template gives commands that a lane can run:** they carried a path only the orchestrator could resolve. They now start with `<ORQ>`, which is filled in with the skill's folder.
+- **The dashboard tells "no alerts" from "no data".** It said the ledger did not store them as soon as a day went by with nothing for the owner.
+- **`evidence.js --where`** understands GitHub's answer for a private repo whose plan has no branch protection, instead of treating it as protected.
+- **`validate` warns if you run it from a folder other than the receipt's**, and a code fence is only closed by a line with nothing behind it.
+
+### Tests
+
+- What could not be checked is said ("NOT CHECKED") or goes red; before, some skips counted as OK. The clocks hold with a loaded machine, and the loose red of `T22 (e)` on GitHub's Windows is fixed.
+- The advice of which warning to turn into a brake first is withdrawn: with real use, the one recommended (`delivery_published`) fired on the wrong thing. "The gate on trial", in `references/control-phase-1-and-2.md`, says which one is being watched and with what data.
+
 ## 1.2.0 — 2026-10-14 — install it as a plugin, in one line
 
 - **One-line install:** `/plugin install orq --marketplace EsmehV99-code/orq` (inside Claude Code), or from the shell `claude plugin marketplace add EsmehV99-code/orq` and `claude plugin install orq@orq`. No clone, no `settings.json` surgery: the 12 hooks travel inside the plugin, and `claude plugin update orq@orq` brings the next version. The manual install (clone + `install.js`) still works exactly as before; pick one, not both.
