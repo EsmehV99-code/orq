@@ -18535,6 +18535,218 @@ console.log('\nT58. macOS SIMULATED — case-insensitive paths (APFS) and orphan
   try { fs.rmSync(dir58, { recursive: true, force: true }); } catch { /* best effort */ }
 }
 
+/* ------------------------------ T60. WHICH REPOSITORY `gh -R` NAMES */
+
+// `git_permit` only looked at whether the option was there, not at what it said: with
+// the permit in force it warned about `-R <this very repo>` and kept quiet about a glued
+// `-Rother/repo`. Naming THIS repository is the same as naming nothing; naming another
+// one, or one that cannot be read, warns. The forms are the ones `gh` 2.89 accepts,
+// checked one by one with `gh pr status`, which only reads.
+console.log('\nT60. `gh -R` WITH THIS SAME REPO DOES NOT COUNT; WITH ANOTHER ONE IT WARNS, HOWEVER IT IS WRITTEN');
+{
+  const R60 = path.join(root, 'repo-60'), S60 = 'owner-session-60', NO60 = { ORCH_CONTROL_STATE: '' };
+  const THIS = 'one-org/one-repo', OTHER = 'other-org/other';
+  fs.mkdirSync(R60, { recursive: true }); git(['init', '-q', '.'], R60);
+  const origin60 = (url) => git(['config', 'remote.origin.url', url], R60);
+  origin60(`https://github.com/${THIS}.git`);
+  const ev60 = (extra, bin = HOOK) => fire({ cwd: R60, session_id: S60, ...extra }, bin, NO60);
+  const permit60 = (scope) => {
+    ev60({ hook_event_name: 'UserPromptSubmit', prompt: `/orq-${scope}-permit` });
+    return cli(['allow-git', '--scope', scope, '--order-from-owner', '10:00 go ahead'], R60, { ...NO60, CLAUDE_CODE_SESSION_ID: S60 }).stdout;
+  };
+  /** In ONE single event: how many of these commands go through with the permit and how many warn. */
+  const look60 = (commands, bin, extra) => {
+    const count = () => {
+      const L = readState(R60);
+      return [(L.events || []).filter((e) => e.type === 'git_with_permit').length, (L.alerts || []).filter((a) => a.gate === 'git_permit').length];
+    };
+    const [p0, a0] = count();
+    const r = ev60({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: commands.join(' ; ') }, ...extra }, bin);
+    const [p1, a1] = count();
+    return { pass: p1 - p0, warn: a1 - a0, txt: r.stdout };
+  };
+  const all60 = (name, commands, what) => {
+    const v = look60(commands);
+    const good = what === 'pass' ? v.pass === commands.length && v.warn === 0 : v.warn === commands.length && v.pass === 0;
+    const wrong = good ? [] : commands.filter((o) => (look60([o]).pass === 1) !== (what === 'pass'));
+    assert(name, good, `${v.pass} pass and ${v.warn} warn, out of ${commands.length} · wrong: ${wrong.join(' | ').slice(0, 500)}`);
+  };
+  /** The same option written in every form, with the two `gh` commands that need a permit. */
+  const forms60 = (r) => [`-R ${r}`, `-R${r}`, `-R=${r}`, `--repo ${r}`, `--repo=${r}`, `-R "${r.toUpperCase()}"`, `-R github.com/${r}`,
+    `-R https://github.com/${r}`, `-R https://github.com/${r}.git`, `-R git@github.com:${r}.git`]
+    .flatMap((f) => [`gh pr create ${f} --fill`, `gh pr merge 7 ${f} --squash`])
+    .concat([`gh pr create -dR ${r}`, `gh pr create -dR${r}`, `gh pr merge 7 -sR=${r}`, `gh -R ${r} pr create --fill`, `gh pr -R${r} merge 7`]);
+
+  ev60({ hook_event_name: 'PreToolUse', tool_name: 'Skill', tool_input: { skill: 'orq' } });
+  /* ---- (a) WITHOUT a permit: it always warns, and the text does not call this repository foreign ---- */
+  const none60 = (r) => look60([`gh pr create -R ${r} --title no-permit`]).txt;
+  const own60 = none60(THIS), foreign60 = none60(OTHER), unknown60 = none60('"$REPO"');
+  assert('T60 (a) no permit, `-R` with this same repo: it warns, and does NOT say it is another repository',
+    /no registered permit from the owner/.test(own60) && !/THAT repository/.test(own60), own60.slice(0, 400));
+  assert('  ...with another repo: it warns and says it is not the one of this orchestration',
+    /THAT repository/.test(foreign60) && /this is not the one of this orchestration/.test(foreign60), foreign60.slice(0, 400));
+  assert('  ...and with one that cannot be read (`-R "$REPO"`): it warns and says it CANNOT TELL',
+    /THAT repository/.test(unknown60) && /I cannot tell whether this is the one of this orchestration/.test(unknown60), unknown60.slice(0, 400));
+
+  /* ---- (b)-(e) WITH both permits, given with the usual key ---- */
+  const given60 = [permit60('git'), permit60('merge')];
+  assert('T60 CONTROL: both permits are granted', given60.every((t) => /git permit GRANTED: /.test(t)), given60.join(' ').slice(0, 300));
+  all60('T60 (b) this same repo, in 25 forms: it goes through with the permit, without a single warning', forms60(THIS), 'pass');
+  all60('T60 (c) another repo, in the same 25 forms: it always warns', forms60(OTHER), 'warn');
+  all60('T60 (d) and whatever looks like it, or cannot be told, warns too', [
+    `gh pr create -R ghe.company.com/${THIS}`, `gh pr create -R ${THIS}-2`, 'gh pr create -R one-org', 'gh pr create -R "$REPO"',
+    `gh pr create -R ${THIS} -R ${OTHER}`, `gh pr merge 7 --repo ${THIS} --repo=${OTHER}`,
+    `gh pr create --title "a title" -R${OTHER}`, `gh pr merge 7 -sb "some text" -R ${OTHER}`], 'warn');
+  all60('T60 (e) CONTROL: without `-R`, and with an `R` inside the value of ANOTHER option, they go through', [
+    'gh pr create --fill', 'gh pr create -tRelease', 'gh pr create -mRelease --fill', 'gh pr merge 7 -bReviewed --squash',
+    `gh pr create --title -R${OTHER} --fill`, `gh pr create -dt "-R ${OTHER}"`, `gh pr merge 7 --subject --repo=${OTHER}`, `gh pr merge 7 -b -R${OTHER}`], 'pass');
+
+  /* ---- (f)-(g) the `origin`, written in other ways or missing ---- */
+  for (const url of [`git@github.com:${THIS}.git`, `ssh://git@github.com/${THIS}.git`, `https://someone@github.com/${THIS}`]) {
+    origin60(url);
+    all60(`T60 (f) with the origin \`${url}\`: this repo goes through`, [`gh pr create -R ${THIS} --fill`, `gh pr merge 7 -R${THIS}`], 'pass');
+    all60('  ...and another one warns', [`gh pr create -R ${OTHER} --title "${url}"`], 'warn');
+  }
+  origin60('../remote.git');
+  all60('T60 (g) with an origin that is not on GitHub it cannot be told: it warns', [`gh pr create -R ${THIS} --title local`], 'warn');
+  git(['config', '--unset', 'remote.origin.url'], R60);
+  all60('  ...and with no origin, too', [`gh pr create -R ${THIS} --title none`], 'warn');
+  all60('  ...but without `-R` the permit still counts', ['gh pr create --fill --title none'], 'pass');
+  origin60(`https://github.com/${THIS}.git`);
+
+  /* ---- (h) what warns even with a permit keeps warning ---- */
+  const lane60 = look60([`gh pr merge 8 -R ${THIS}`], HOOK, { session_id: 'a-lane-60' });
+  assert('T60 (h) the merge from a lane warns all the same, whatever repo it names',
+    lane60.warn === 1 && lane60.pass === 0 && /belongs to the orchestrator/.test(lane60.txt), lane60.txt.slice(0, 300));
+
+  /* ---- MUTANT: without comparing with the `origin`, `-R` of another repo goes through quietly ---- */
+  const P60 = "    const foreign = typeof o.repo === 'string' && (named === null || named !== thisRepo);";
+  assert('mutant preparation (T60): the comparison with the origin exists as is', source.includes(P60));
+  const m60 = path.join(root, 'm-60.js');
+  fs.writeFileSync(m60, source.replace(P60, '    const foreign = false;   // MUTANT T60'));
+  const blind60 = look60(forms60(OTHER).map((o) => o + ' # mutant'), m60);
+  assert('MUTANT (T60) without comparing: the 25 of another repo go through quietly (and the tests above would see it)',
+    blind60.pass === 25 && blind60.warn === 0, `${blind60.pass} pass, ${blind60.warn} warn`);
+}
+// ===== T60-END =====
+
+/* ------------------------------ T61. THE SAME REPO, OPENED THROUGH ANOTHER PATH */
+
+// A folder can be written in several ways: through a link, by its short name
+// (`RUNNER~1`), with a lowercase drive letter or, on macOS, through `/var`. Comparing the
+// letters, the skill did not recognise what was its own. Everything comes in through
+// events, as in a real terminal; the only thing imitated is 40 days going by (the date of
+// the file). The forms run at the same time.
+console.log('\nT61. THE REPO OPENED THROUGH A LINK, BY ITS SHORT NAME OR WITH A LOWERCASE DRIVE IS THE SAME REPO');
+{
+  const { spawn } = await import('node:child_process');
+  const O61 = 'owner-61-0001', C61 = 'lane6100-0001', SUB61 = 'ag61one';
+  const try61 = async (tag, open, bin = HOOK) => {
+    const made = path.join(root, `repo-of-61-${tag}`); fs.mkdirSync(path.join(made, 'src'), { recursive: true });
+    const real = fs.realpathSync.native(made), W = path.join(path.dirname(real), `lane-61-${tag}`);
+    git(['init', '-q', '.'], real); git(['config', 'user.email', 't@t'], real); git(['config', 'user.name', 't'], real);
+    fs.writeFileSync(path.join(real, 'src', 'a.js'), 'const a = 1;\n');
+    fs.writeFileSync(path.join(real, 'specs-map.json'), JSON.stringify({ rules: [{ code: ['src/**'], spec: 'docs/a.md' }] }));
+    git(['add', '-A'], real); git(['commit', '-qm', 'one'], real); git(['worktree', 'add', '-q', W, '-b', 'lane'], real);
+    const P = open(real);   // the path the terminal opens the repo with
+    const run = (args, input) => new Promise((done) => {
+      const h = spawn(process.execPath, [bin, ...args], { cwd: P, windowsHide: true,
+        env: { ...process.env, ORCH_CONFIG: NO_CONFIG, CLAUDE_CONFIG_DIR: TOY_SETTINGS, ORCH_CONTROL_STATE: '',
+          ORCH_CODEX_CMD: 'codex-that-exists-nowhere-at-all' } });   // `review`, below, must never start the real one
+      let out = ''; h.stdout.on('data', (d) => { out += d; }); h.on('close', () => done(out));
+      h.stdin.on('error', () => {}); h.stdin.end(input ? JSON.stringify(input) : '');
+    });
+    const ev = (sid, extra) => run([], { cwd: P, session_id: sid, ...extra });
+    const write = (sid, file, text) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text);
+      return ev(sid, { hook_event_name: 'PostToolUse', tool_name: 'Write', tool_input: { file_path: file, content: text }, tool_response: {} });
+    };
+    const read = () => readState(real);
+    const load = () => ev(O61, { hook_event_name: 'PreToolUse', tool_name: 'Skill', tool_input: { skill: 'orq' } });
+    const r = { P, real };
+    await load();
+    // The orchestrator touches code in a lane's worktree.
+    r.brake = /PRODUCT CODE/.test(await ev(O61, { hook_event_name: 'PreToolUse', tool_name: 'Write',
+      tool_input: { file_path: path.join(W, 'src', 'b.js'), content: 'const b = 2;\n' } }));
+    // And by command, naming it by its real path.
+    r.brakeByCommand = /PRODUCT CODE/.test(await ev(O61, { hook_event_name: 'PreToolUse', tool_name: 'Bash',
+      tool_input: { command: `sed -i s/1/2/ "${path.join(real, 'src', 'a.js').replace(/\\/g, '/')}"` } }));
+    // A lane writes three handovers: one by its real path, another by both, and another ONLY by the terminal's.
+    const handover = (base, hour) => path.join(base, '.orchestrator', 'handovers', `HANDOVER-lane6100-20261110-${hour}.md`);
+    await write(C61, handover(real, '1100'), '# by the real path\n');
+    r.realHandover = (read().handovers || []).some((t) => /-1100\.md$/.test(t.path));
+    await write(C61, handover(P, '1200'), '# both ways\n');
+    await write(C61, handover(real, '1200'), '# both ways, corrected\n');
+    r.onlyOne = (read().handovers || []).filter((t) => /-1200\.md$/.test(t.path)).length === 1;
+    await write(C61, handover(P, '1000'), '# what is left to do\n');
+    // Its receipt, written twice (once per path), and a file that has a spec, by the real path.
+    await write(C61, path.join(real, '.orchestrator', 'receipts', 'T1.md'), '# receipt\n');
+    await write(C61, path.join(P, '.orchestrator', 'receipts', 'T1.md'), '# receipt, corrected\n');
+    r.receipt = (read().receipts_written || []).length === 1;
+    await write(C61, path.join(real, 'src', 'a.js'), 'const a = 3;\n');
+    r.spec = Object.keys(read().specs_pending || {}).some((k) => k.toLowerCase() === 'docs/a.md');
+    // The orchestrator writes a brief by the terminal's path —twice, once per path— and quotes it by the real one;
+    // its agent works on the real one.
+    const brief = ['# BRIEF T1', '', '## Where you work', `- Folder: ${P}`, '', '## Your files (EXCLUSIVE)', '- `src/a.js`', ''].join('\n');
+    await write(O61, path.join(real, '.orchestrator', 'briefs', 'BRIEF-T1.md'), brief);
+    await write(O61, path.join(P, '.orchestrator', 'briefs', 'BRIEF-T1.md'), brief);
+    r.oneBrief = (read().dispatches || []).length === 1;
+    const agent = { tool_name: 'Agent', tool_use_id: 'tu-61', tool_input: { description: 'lane 61',
+      prompt: `Your brief is at ${path.join(real, '.orchestrator', 'briefs', 'BRIEF-T1.md')}` } };
+    await ev(O61, { hook_event_name: 'PreToolUse', ...agent });
+    r.brief = Boolean(((read().launches || [])[0] || {}).brief);
+    await ev(O61, { hook_event_name: 'PostToolUse', ...agent,
+      tool_response: [{ type: 'text', text: `Async agent launched successfully.\nagentId: ${SUB61} (internal ID)` }] });
+    await ev(O61, { hook_event_name: 'PreToolUse', tool_name: 'Edit', agent_id: SUB61, agent_type: 'lane-lead',
+      tool_input: { file_path: path.join(real, 'src', 'a.js'), old_string: 'x', new_string: 'y' } });
+    const subs = (read().events || []).filter((e) => e.type === 'subagent_edit');
+    r.scope = subs.length === 1 && subs[0].data.delegation === 'accredited';
+    // 40 days go by. The lane is closed and the skill is loaded again, which is when it cleans.
+    const ago40 = new Date(Date.now() - 40 * 24 * 3600 * 1000);
+    fs.utimesSync(handover(real, '1000'), ago40, ago40);
+    await run(['close-lane', '--lane', 'lane6100']);
+    r.afterClose = fs.existsSync(handover(real, '1000'));
+    await load();
+    r.kept = fs.existsSync(handover(real, '1000'));
+    // `review --out` inside the repo, named by its real path: it has to refuse all the same.
+    r.refuses = /falls INSIDE the repo/.test(await run(['review', '--out', path.join(real, 'review.txt')]));
+    return r;
+  };
+  const short61 = (r) => (spawnSync('cmd.exe', ['/d', '/c', `for %I in ("${r}") do @echo %~sI`],
+    { encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true }).stdout || '').trim();
+  const link61 = (r) => { fs.symlinkSync(r, `${r}-link`, 'junction'); return `${r}-link`; };
+  const forms61 = [['normal', 'its normal path', (r) => r], ['link', 'a folder link', link61]];
+  if (process.platform === 'win32') {
+    forms61.push(['lowercase', 'the drive in lowercase', (r) => r[0].toLowerCase() + r.slice(1)]);
+    // Short names can be switched off per disk. If there are none here, it is said: it does not count as tested.
+    if (short61(root).includes('~')) forms61.push(['short', 'its short name', short61]);
+    else console.log('  NOTE  T61: this disk gives no short names (`RUNNER~1`): that form was NOT tested here');
+  }
+  const M61 = '      const real = fs.realpathSync.native(head);';
+  const m61 = path.join(root, 'm-61.js');
+  fs.writeFileSync(m61, source.replace(M61, '      const real = head;   // MUTANT T61: the path is compared as it was written'));
+  const t61 = Date.now();
+  const [mutated61, ...seen61] = await Promise.all([try61('mutant', link61, m61), ...forms61.map(([tag, , open]) => try61(tag, open))]);
+  forms61.forEach(([tag, how], i) => {
+    const r = seen61[i], d = JSON.stringify(r).slice(0, 500);
+    if (tag !== 'normal') assert(`T61 PREPARATION: opened through ${how}, the written path is not the real one`, r.P !== r.real, r.P);
+    assert(`T61 through ${how}: it warns if the orchestrator edits a lane's worktree`, r.brake, d);
+    assert('  ...and if it does so by command', r.brakeByCommand, d);
+    assert('  ...it notes a handover written by its real path', r.realHandover, d);
+    assert('  ...the same handover written both ways is ONE', r.onlyOne, d);
+    assert('  ...it notes the lane\'s receipt once, and asks for the spec of the code it touched', r.receipt && r.spec, d);
+    assert('  ...the same brief written both ways is ONE', r.oneBrief, d);
+    assert('  ...it recognises the brief quoted by the real path, and its agent inside its list', r.brief && r.scope, d);
+    assert('  ...an OPEN handover from 40 days ago is still there after closing the lane and loading the skill again', r.afterClose && r.kept, d);
+    assert('  ...and `review --out` inside the repo is refused', r.refuses, d);
+  });
+  assert('mutant preparation (T61): the line that looks for the real path exists as is', source.includes(M61));
+  assert('MUTANT (T61) comparing the letters: through a link it does not warn, does not note the handover and DELETES the open one',
+    !mutated61.brake && !mutated61.realHandover && !mutated61.kept, JSON.stringify(mutated61).slice(0, 500));
+  console.log(`  (${forms61.length + 1} repos at once, ${Math.round((Date.now() - t61) / 1000)} s)`);
+}
+// ===== T61-END =====
+
 /* ------------------------------------------------------------------- closing */
 
 try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* Windows sometimes holds on to the .git */ }

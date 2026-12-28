@@ -952,7 +952,7 @@ for (const s of HANDOVER_SECTIONS) {
 assert('`handlePostToolUse` detects the handover once written (without it nobody finds out)',
   /isHandoverPath\(absH, p\)/.test(postBlock) && /handover_written = absH/.test(postBlock), postBlock.slice(-400));
 assert('  ...and only inside the handovers folder OF THIS ledger (the path comes from the payload)',
-  /const folder = n\(handoversFolder\(ledgerFilePath\)\)/.test(code) && /inside === folder/.test(code));
+  /return sameFolder\(path\.dirname\(abs\), handoversFolder\(ledgerFilePath\)\);/.test(code));
 assert('the terminal\'s Stop confirms its handover once, and tells it to CARRY ON',
   /handover_warned = true/.test(stopBlock) && /Handover written in/.test(stopBlock) &&
   /Keep working here/.test(stopBlock), stopBlock.slice(-400));

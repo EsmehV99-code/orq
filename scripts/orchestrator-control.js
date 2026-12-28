@@ -1337,8 +1337,7 @@ function noteReceipt(L, abs, input, cwd) {
   const cwdGit = gitCommonDir(cwdUsable(cwd));
   if (receiptGit === null || cwdGit === null || !sameFolder(receiptGit, cwdGit)) return false;
   const sid = (input && typeof input.session_id === 'string' && input.session_id.trim()) ? input.session_id.trim() : null;
-  const keyOf = (p) => (CASE_INSENSITIVE_FS ? p.toLowerCase() : p);
-  L.receipts_written = receiptsWritten(L).filter((r) => keyOf(r.path) !== keyOf(abs));
+  L.receipts_written = receiptsWritten(L).filter((r) => !sameAbsPath(r.path, abs));
   L.receipts_written.push({ lane: m[1].toUpperCase(), path: abs, session: sid, at: iso() });
   while (L.receipts_written.length > RECEIPTS_WRITTEN_MAX) L.receipts_written.shift();
   return true;
@@ -1862,7 +1861,9 @@ function fileInScope(scope, abs) {
   if (!scope || !Array.isArray(scope.patterns) || !scope.patterns.length) return false;
   if (!scope.root || typeof abs !== 'string' || !abs) return false;
   let rel;
-  try { rel = path.relative(scope.root, path.resolve(abs)); } catch (_) { return false; }
+  // By REAL path: the brief names the folder as the orchestrator wrote it, and the agent may work through a link or
+  // a short name of that same folder.
+  try { rel = path.relative(keyOfPath(scope.root), keyOfPath(abs)); } catch (_) { return false; }
   if (!rel || rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) return false;
   const r = normalizeRelPath(rel);
   if (!r) return false;
@@ -2763,6 +2764,50 @@ function segmentTokens(seg) {
   return out;
 }
 
+/** `server/owner/repo` in lowercase, or `null` if it cannot be understood. It takes whatever `gh -R` accepts and
+ *  whatever git keeps in `origin`: `owner/repo` —only if the default server is given—, `github.com/owner/repo` and
+ *  the whole address over https or ssh, with `.git` or without it. */
+function canonicalRepo(text, defaultServer) {
+  const m = /^(?:(?:https?|ssh|git):\/\/)?(?:[^@/\s]+@)?(?:([a-z0-9.-]+)(?::\d+)?[/:])?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/
+    .exec(String(text).trim().toLowerCase());
+  const server = m && (m[1] || defaultServer);
+  return server ? `${server.replace(/^(?:www|ssh)\./, '')}/${m[2]}/${m[3]}` : null;
+}
+
+/** The repository this one's `origin` points to, or `null`. It is read from its `config`, without launching git:
+ *  `checkGit` runs on every console command. */
+function originRepo(cwd) {
+  let config = '';
+  try { config = fs.readFileSync(path.join(gitCommonDir(cwdUsable(cwd)), 'config'), 'utf8'); } catch (_) { return null; }
+  const section = /^[ \t]*\[remote "origin"\]([^[]*)/m.exec(config);
+  const url = section && /^[ \t]*url[ \t]*=[ \t]*"?([^"\s]+)/m.exec(section[1]);
+  return url ? canonicalRepo(url[1]) : null;
+}
+
+// The options of each command (`gh pr create --help` and `gh pr merge --help`, gh 2.89). `repo`: after the short ones
+// that take NO value, the `R` is still the option (`-dR other/repo`); in `-tRelease` it is not, it is the title.
+// `withValue`: whatever comes next belongs to it, even if it starts with `-R` (`--title -Ready`).
+const GH_OPTIONS = {
+  create: { repo: /^-[defw]*R(=?)(.*)$/, withValue: /^(?:-[defw]*[aBbFHlmprTt]|--(?:assignee|base|body|body-file|head|label|milestone|project|recover|reviewer|template|title))$/ },
+  merge: { repo: /^-[dmrs]*R(=?)(.*)$/, withValue: /^(?:-[dmrs]*[AbFt]|--(?:author-email|body|body-file|match-head-commit|subject))$/ },
+};
+
+/** What `-R`/`--repo` names in `gh pr create|merge`, exactly as it was written, or `null` if it is not there. Forms:
+ *  `-R x`, `-Rx`, `-R=x`, `--repo x` and `--repo=x`; if it comes more than once the last one counts, as it does for `gh`.
+ *  It does NOT look at the other two ways of going to another repository: `GH_REPO=x gh pr …` and `gh pr merge <address>`. */
+function repoNamedByGh(args, sub) {
+  const its = GH_OPTIONS[sub];
+  let repo = null;
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i]);
+    if (its.withValue.test(a)) { i++; continue; }
+    const m = its.repo.exec(a) || /^--repo(=)(.*)$/.exec(a);
+    if (m && (m[1] || m[2])) repo = m[2];
+    else if ((m || a === '--repo') && args[i + 1] !== undefined) repo = String(args[++i]);
+  }
+  return repo;
+}
+
 /** The git/gh operations that are in a command. A list, it can come back empty. */
 function gitOperations(cmd) {
   const ops = [];
@@ -2823,9 +2868,8 @@ function gitOperations(cmd) {
       // the subcommand be the first two arguments let both through
       // WITHOUT any alert. (Codex, T5 security round, HIGH.)
       // `-R other/repo` is the GitHub version of `git -C`: it points to a
-      // repository that is not this one, and the permit is per repository.
-      const foreign = args.some((a, i) => (a === '-R' || a === '--repo') && args[i + 1] !== undefined) ||
-        args.some((a) => /^--repo=/.test(String(a)));
+      // repository that may not be this one, and the permit is per repository. What
+      // it names is kept (`repo`); whether it is this one, `checkGit` decides.
       // The words left after removing the options and THEIR values.
       const words = [];
       for (let i = 0; i < args.length; i++) {
@@ -2837,8 +2881,8 @@ function gitOperations(cmd) {
       const iPr = words.indexOf('pr');
       if (iPr >= 0) {
         const sub = words[iPr + 1] || '';
-        if (sub === 'create') ops.push({ op: 'gh pr create', group: 'git', args, seg, foreign });
-        else if (sub === 'merge') ops.push({ op: 'gh pr merge', group: 'merge', args, seg, foreign });
+        if (sub === 'create') ops.push({ op: 'gh pr create', group: 'git', args, seg, repo: repoNamedByGh(args, sub) });
+        else if (sub === 'merge') ops.push({ op: 'gh pr merge', group: 'merge', args, seg, repo: repoNamedByGh(args, sub) });
       }
     }
   }
@@ -2909,6 +2953,7 @@ function checkGit(L, p, cwd, cmd, session, input) {
   const ledgerFile = ledgerPath(cwd);
   const fromSubagent = isFromSubagent(input || {});
   const isOwner = isOwnerInPerson(L, input || {});
+  const thisRepo = ops.some((o) => typeof o.repo === 'string') ? originRepo(cwd) : null;
   for (const o of ops) {
     if (o.group === 'stash') continue;   // T55: `checkStash` looks at it, not the git permit
     // ON WHICH REPOSITORY does this operate? `git -C ../other push` and `gh -R other/repo`
@@ -2921,7 +2966,12 @@ function checkGit(L, p, cwd, cmd, session, input) {
       try { target = ledgerPath(path.resolve(cwd || process.cwd(), String(o.dir))); } catch (_) { target = null; }
       opLedgerFile = target;   // null = there is no ledger there = there is no permit there
     }
-    const permit = (o.foreign || (o.dir && !opLedgerFile)) ? null : activeGitPermit(L, o.group, opLedgerFile);
+    // `-R` with THIS repository is the same as not writing it. With another one, or if it cannot be told which one it
+    // is, the permit does not count.
+    const named = typeof o.repo === 'string' ? canonicalRepo(o.repo, 'github.com') : null;
+    const foreign = typeof o.repo === 'string' && (named === null || named !== thisRepo);
+    const cannotTell = foreign && (named === null || thisRepo === null);
+    const permit = (foreign || (o.dir && !opLedgerFile)) ? null : activeGitPermit(L, o.group, opLedgerFile);
     const dangers = o.op === 'git push' ? pushDangers(o.args, o.dir ? null : cwd) : [];
     // THE MERGE BELONGS TO THE ORCHESTRATOR. From a lane or from a subagent
     // it warns EVEN WITH a permit: the permit says "this orchestration may
@@ -2969,8 +3019,9 @@ function checkGit(L, p, cwd, cmd, session, input) {
     }
     raiseAlert(L, p, 'git_permit',
       `\`${o.op}\`: there is no registered permit from the owner for ${o.group === 'merge' ? 'merging' : 'commit/push/PR'}` +
-      ((o.dir || o.foreign)
-        ? ` in THAT repository (${o.dir ? `\`-C ${o.dir}\`` : 'the one `-R` names'}): the permit is given per repository, and this is not the one of this orchestration. `
+      ((o.dir || foreign)
+        ? ` in THAT repository (${o.dir ? `\`-C ${o.dir}\`` : 'the one `-R` names'}): the permit is given per repository, and ` +
+          `${cannotTell ? 'I cannot tell whether this is' : 'this is not'} the one of this orchestration. `
         : '. ') +
       `Ask them for it in your terminal, or have them type ${SCOPE_COMMAND[o.group]}.`,
       data, disc);
@@ -5515,14 +5566,7 @@ function cleanupOnArchive(L, ledgerFilePath) {
  *  of the same repo sees. */
 function isHandoverPath(abs, ledgerFilePath) {
   if (!abs || typeof abs !== 'string' || !ledgerFilePath) return false;
-  const n = (p) => {
-    let r;
-    try { r = path.resolve(String(p)); } catch (_) { return null; }
-    return CASE_INSENSITIVE_FS ? r.toLowerCase() : r;
-  };
-  const inside = n(path.dirname(abs));
-  const folder = n(handoversFolder(ledgerFilePath));
-  return inside !== null && folder !== null && inside === folder;
+  return sameFolder(path.dirname(abs), handoversFolder(ledgerFilePath));
 }
 
 /** Writes down in the ledger that a lane left its handover: who wrote it, where,
@@ -5536,7 +5580,7 @@ function isHandoverPath(abs, ledgerFilePath) {
  *  readers when the announcement moved to the compactions.) */
 function noteHandover(L, sid, abs) {
   if (!Array.isArray(L.handovers)) L.handovers = [];
-  const existing = L.handovers.find((t) => t && t.path === abs);
+  const existing = L.handovers.find((t) => t && sameAbsPath(t.path, abs));
   if (existing) {
     // The SAME path written again is a NEW handover, not a footnote to the
     // previous one: two crossings in the same minute share a file name. If the
@@ -5654,7 +5698,7 @@ function recognizeHandoverOnDisk(L, sid, s) {
 function closeSpecificHandover(L, sid, handoverFilePath) {
   if (!Array.isArray(L.handovers)) return;
   for (const t of L.handovers) {
-    if (t && typeof t === 'object' && !t.closed_at && t.session === sid && t.path === handoverFilePath) {
+    if (t && typeof t === 'object' && !t.closed_at && t.session === sid && sameAbsPath(t.path, handoverFilePath)) {
       t.closed_at = iso();
     }
   }
@@ -8656,7 +8700,7 @@ function handlePostToolUse(L, p, input) {
       // else in this block (receipt, identity, delivery, load) DOES keep
       // running for a subagent: they are warnings, not accreditation.
       if (!subagentSignal(input)) {
-        L.dispatches = L.dispatches.filter((d) => d && d.path !== abs);
+        L.dispatches = L.dispatches.filter((d) => d && !sameAbsPath(d.path, abs));
         L.dispatches.push({ path: abs, at: iso() });
         while (L.dispatches.length > DISPATCHES_MAX) L.dispatches.shift();
       } else {
@@ -14782,8 +14826,7 @@ function cliMode(argv) {
     // "Outside the repo" means outside what `git diff` looks at: the git-common-dir
     // (`.git/...`) is inside the folder but NEVER in the diff, and it is precisely
     // the default place, next to the ledger.
-    const n = (x) => (CASE_INSENSITIVE_FS ? path.resolve(x).toLowerCase() : path.resolve(x));
-    const under = (q, base) => n(q) === n(base) || n(q).startsWith(n(base) + path.sep);
+    const under = (q, base) => sameAbsPath(q, base) || keyOfPath(q).startsWith(keyOfPath(base) + path.sep);
     const insideRepo = (q) => under(q, root) && !(gitc && under(q, gitc));
     if (insideRepo(out)) {
       process.stdout.write(`The review's output (${out}) falls INSIDE the repo. It has to go outside: otherwise ` +
