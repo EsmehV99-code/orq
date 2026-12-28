@@ -106,6 +106,8 @@ a "no".
   names. An exit code read behind a `|` is the `head`'s, not the command's: send output to a file
   and read the exit code separately. And if a `node` process dies with 127, retry before
   believing the red.
+  If your brief orders the gate to be run with **`prove.js`**, it is the LAST thing you run, with the code
+  already as you hand it over: `validate` compares it, and if you touch code afterwards it has to be repeated.
 - **A red is not yours until you check it.** Before touching code because of a failing test:
   look at **which copy ran** (your worktree or the installed one?) and compare it with a run
   **without your change** in an isolated copy; the failures that were already in your brief's

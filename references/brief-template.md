@@ -175,6 +175,13 @@ working on the same thing.)*
   does not have the contract and layer 3 is skipped: it says so in its output. The `2> .log` keeps the
   error output, which is where Codex writes its `model:` line: your receipt quotes it literally, with the
   path of the `.log`.
+- `prove.js` — your final gate, with the code exactly as you hand it over. From your folder:
+  `node "<ORQ>/scripts/prove.js" --lane T<n> --command "<your gate: the one in 'How it is verified HERE'>"`
+  It notes the code it exited with and which code was proved. `validate` rejects a READY receipt if there is no trace, if it
+  exited with something other than 0 or if you changed code afterwards: then you run it again. Committing what was already
+  proved does not count as a change. The gate goes bare, without `| tail` or `; echo EXIT=$?`: it keeps the output and the
+  code itself, and with something behind it, it does not run it (several commands, with `&&`). With no gate to run:
+  `prove — does not apply: <reason>`.
 - <external tool> — <exact command and its flags>
 - **If you use Playwright (you or a subagent): the window is visible while you work and gets CLOSED when you finish**
   (`mcp__playwright__browser_close` before the report; when delegating, the order goes in the subagent's brief

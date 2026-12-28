@@ -453,18 +453,22 @@ console.log('\nG. T65: THE CHECK OF THE FIXED RULES (F1 · F2 · F3) DOES NOT GE
 // other suite, block T65): it is tested that with hostile inputs it ANSWERS —exit 0
 // or 1, never crashed or hung— and within the ceiling.
 {
-  const briefWith = (decisions) => [
+  // The way the gate is proved is mandatory too; "does not apply" unless the test brings something else.
+  const PROVE_NOT = '- prove — does not apply: adversarial test';
+  const briefWith = (decisions, tools = PROVE_NOT) => [
     '# T20 — adversarial', '', '## YOUR ROLE', 'lane lead', '',
     '## Decisions already made', decisions, '',
+    '## Skills and tools you HAVE to use', tools, '',
+    '## What you do — and what you do NOT', '- test the contract', '',
     '## Lane size: **NORMAL**', '', '## Where you work', `- Folder: ${repo}`, '',
     '## Your files (EXCLUSIVE)', '- a.js', '', '## How it is verified HERE', '- `node --check a.js`', '',
     '## Affected specs', '- none', '',
     '## ESCALATE IF', '- you stop with `STOPPED · reason: … · need: … · from whom: orchestrator` via SendMessage to the orchestrator', '',
     '## NEVER YOURS', '- merging', '', '## You are done when', '- the thing works', '', '## Your receipt', '- RECEIPT.md', '',
   ].join('\n');
-  const validateAdv = (name, decisions, expected) => {
+  const validateAdv = (name, decisions, expected, tools) => {
     const p = path.join(root, `BRIEF-T20-${name}.md`);
-    fs.writeFileSync(p, briefWith(decisions));
+    fs.writeFileSync(p, briefWith(decisions, tools));
     const t0 = Date.now();
     const r = spawnSync('node', [HOOK, 'validate', '--brief', p, '--lane', 'T20'], {
       cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 60000,
@@ -514,6 +518,27 @@ console.log('\nG. T65: THE CHECK OF THE FIXED RULES (F1 · F2 · F3) DOES NOT GE
   inv('in process: "``` comment" does not close the fence; "```   " does',
     linesOutsideFence('```\na\n``` comment\nb\n```\nc').join('|') === 'c' &&
     linesOutsideFence('```\na\n```   \nb').join('|') === 'b');
+
+  // THE READER OF THE `prove.js` ORDER, with the same hostile inputs.
+  const FIXED_OK = '- F1 · a\n- F2 · b\n- F3 · c';
+  const ORDER = '`node scripts/prove.js --lane T20 --command "x"`';
+  validateAdv('prove · 2 MB of «prove.js --lane» with no command', FIXED_OK, 1, 'prove.js --lane T1 --commands '.repeat(70000));
+  const r50kP = validateAdv('prove · 50,000 empty «prove — does not apply:»', FIXED_OK, 1, '- prove — does not apply:\n'.repeat(50000));
+  inv('...and its output does not grow with the lines: under 4 KB and ONE single failure',
+    (r50kP.stdout || '').length < 4096 && ((r50kP.stdout || '').match(/the way out of `prove` is badly written/g) || []).length === 1);
+  validateAdv('prove · the order after 30,000 lines of noise', FIXED_OK, 0, '- noise\n'.repeat(30000) + ORDER);
+  validateAdv('prove · 100,000 spaces inside the declaration', FIXED_OK, 0,
+    '- prove —' + ' '.repeat(100000) + 'does not apply:' + ' '.repeat(100000) + 'a reading lane' + ' '.repeat(100000) + 'x');
+  validateAdv('prove · NUL, BOM and bidi in the section', FIXED_OK, 0, '\uFEFF- prove — does not apply: no code\u0000\u202E');
+  validateAdv('prove · empty section', FIXED_OK, 1, '');
+  for (const n of [6000, 200000]) {
+    const sp = ' '.repeat(n), t0 = Date.now();
+    const said = proveDeclaration(['- prove' + sp + '— does not apply:' + sp + 'reason' + sp + 'x', sp + '- prove ' + sp + ':' + sp + 'no' + sp].join('\n'));
+    const orders = [sp + ORDER + sp, 'node' + sp + 'scripts/prove.js' + sp + '--lane' + sp + 'T20' + sp + '--command' + sp + '"x"', '- "' + sp + 'prove.js' + sp].map(proveCommand);
+    const ms = Date.now() - t0;
+    inv(`prove in process: ${n} spaces → ${ms} ms (<${LINEAR_CAP_MS}) and reads right (the reason, two orders and a line that is not one)`,
+      ms < LINEAR_CAP_MS && !!said && /reason/.test(said.reason || '') && !!orders[0] && !!orders[1] && orders[2] === null);
+  }
 }
 
 try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* the OS may hold the .git */ }

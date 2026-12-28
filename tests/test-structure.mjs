@@ -90,6 +90,7 @@ const PIECES = [
   'scripts/evidence.js',
   'scripts/install.js',
   'scripts/orchestrator-control.js',
+  'scripts/prove.js',
   'skills/splittasks-windows/SKILL.md',
   'skills/splittasks-windows/close-lanes.ps1',
   'skills/splittasks-windows/claude-trust-paths.sh',

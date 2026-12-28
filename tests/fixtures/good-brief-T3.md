@@ -72,6 +72,10 @@ Today there is a separate hook, `~/.claude/hooks/context-after-compacting.js` (2
 - Consequence accepted by the owner: a terminal **with no active program** no longer receives this note. Do not try to cover that case.
 - The `context-after-compacting.js` wirings in settings.json are removed by **the orchestrator** at integration time, not by you.
 
+## What you do — and what you do NOT
+
+- YES: what "What you build" says. NO: anything outside "Your files (EXCLUSIVE)", nor what "NEVER YOURS" says.
+
 ## Where you work
 
 - Git repo: `~/.claude/skills` · branch `master`.
@@ -94,6 +98,7 @@ Nobody on the code. The T2 lead is only fixing the format of her receipt in the 
 
 ## Skills and tools you HAVE to use
 
+- Final gate: `node scripts/prove.js --lane T3 --command "node --check scripts/orchestrator-control.js && node tests/test-structure.mjs && node tests/test-orchestrator-control.mjs && node tests/test-orchestrator-control-adversarial.mjs"`.
 - `codex-code-review`: **2 rounds maximum**, with an explicit `-m gpt-6-astra`: `codex --ask-for-approval never exec -m gpt-6-astra -C "/Users/you/.claude/skills" --sandbox read-only --output-last-message <scratchpad>/review-T3-rN.txt "<prompt>" < /dev/null`. Check the line `model: gpt-6-astra` in its output. Output always outside the repo. Highs and mediums closed before the receipt. Do not record the gate (`gate.js record`): the orchestrator does that.
 - Disposable reader (`haiku`) for Codex's output and the suites': <= 15 lines with `path:line`.
 

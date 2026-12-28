@@ -350,11 +350,14 @@ function git(args, cwd, options) {
   try {
     const out = execFileSync(bin, args, {
       cwd: cwd || process.cwd(),
-      timeout: unbounded ? GIT_TIMEOUT : Math.max(300, Math.min(GIT_TIMEOUT, DEADLINE - Date.now())),
+      timeout: unbounded ? (options.limit || GIT_TIMEOUT) : Math.max(300, Math.min(GIT_TIMEOUT, DEADLINE - Date.now())),
       encoding: 'utf8',
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
-      maxBuffer: 4 * 1024 * 1024,
+      // `limit`, `input` and `maxBuffer`: for `folderContents`, which hands git a list of paths and gets back one
+      // line per file of the repo.
+      stdio: [options && options.input !== undefined ? 'pipe' : 'ignore', 'pipe', 'ignore'],
+      input: options ? options.input : undefined,
+      maxBuffer: (options && options.maxBuffer) || 4 * 1024 * 1024,
     });
     // `noTrim`: for outputs with fixed positions (`status --porcelain -z`), where
     // trim() ate the leading space of the first record and shifted the name
@@ -11946,6 +11949,9 @@ const BRIEF_SECTIONS = [
   'YOUR ROLE', 'Where you work', 'Your files (EXCLUSIVE)', 'How it is verified HERE',
   'Affected specs', 'ESCALATE IF', 'NEVER YOURS', 'You are done when', 'Your receipt',
 ];
+// The three that `review --brief` extracts for Codex (layer 3). ONE single list, read by `review` and by
+// `validate --brief`: a brief went through `validate` without "What you do" and then `review` did not start.
+const REVIEW_BRIEF_SECTIONS = ['What you do — and what you do NOT', 'Decisions already made', 'You are done when'];
 
 /* ---- THE CANONICAL BLOCK OF "How you stop", READ FROM THE REAL TEMPLATE (T4/G2)
  *
@@ -12269,6 +12275,198 @@ function fixedRulesFailures(text) {
   return failures;
 }
 
+/* ---- THE PROOF NOBODY TYPES
+ * `validate` looked at whether the proof was WRITTEN in the receipt: "`npm test` → 42 OK" without having run
+ * anything went through. Now the gate is run by `scripts/prove.js` —a separate program: this script is the hook, and
+ * it still runs nobody's commands—, which notes the code it exited with and what the folder contained. Here it is
+ * compared. The brief ORDERS it in "## Skills and tools you HAVE to use", or declares
+ * "prove — does not apply: <reason>": whether a lane touches code cannot be read from the text, so it is DECLARED. */
+const BRIEF_SKILLS_SECTION = 'Skills and tools you HAVE to use';
+const RE_PROVE_COMMAND = /^\s*(?:\$\s+)?(?:node\s+)?(?:"[^"]*prove\.js"|'[^']*prove\.js'|[^\s"'`]*prove\.js)\s+--lane\s+T(?:\d+[\w-]*|<n>)\s+--command\s+(?:"[^"]|'[^']|[^\s"'])/;
+
+/** The order `[node] …prove.js --lane T<n> --command "…"` of this line, or `null`. It has to START a piece of code
+ *  (`…`) or the line (after the bullet or a `$ `), be whole —without a lane or without a command, `prove.js` runs
+ *  nothing— and not be on a line that forbids it. A sentence that only mentions it is not the order. */
+function proveCommand(l) {
+  const t = String(l || '');
+  if (t.indexOf('prove.js') < 0) return null;
+  const body = itemBody(t);
+  if (/^(?:No|Never|Do\s+not|Don['’]t|Without|Avoid|Instead\s+of)\b/i.test(body) ||
+    /\b(?:do\s+not|don['’]t|never|cannot|can['’]t|must\s+not|should\s+not|no\s+need\s+to)\s+(?:run|launch|execute|use|call)\b/i.test(t)) return null;
+  const pieces = [];
+  const re = /`([^`]+)`/g;
+  for (let m = re.exec(t); m; m = re.exec(t)) pieces.push(m[1]);
+  const order = pieces.concat([body]).find((c) => RE_PROVE_COMMAND.test(c));
+  return order === undefined ? null : order;
+}
+
+/** The line `prove — does not apply: <reason>`: `{reason}` if it is well written, `{broken: line}` if it says "does
+ *  not apply" without a reason or in another form, `null` if there is none. The template's gap ("<reason>") is not a
+ *  reason. Only outside a code fence, and with `prove` at the start of the item, like the fixed rules. */
+function proveDeclaration(section) {
+  let broken = null;
+  for (const l of linesOutsideFence(section)) {
+    const body = itemBody(l).replace(/^[*_`]+/, '');
+    if (!/^prove(?![\w-])/.test(body)) continue;
+    const m = /^prove[*_`]*\s*[—–-]\s*[*_`]{0,2}does\s+not\s+apply\s*:(.*)$/i.exec(body);
+    const reason = m ? m[1].trim() : '';
+    if (/[\p{L}\p{N}]/u.test(reason) && !/^[*_`]*<[^>]*>[*_`]*$/.test(reason)) return { reason };
+    if (broken === null && /does\s+not\s+apply/i.test(body)) broken = l.trim();
+  }
+  return broken === null ? null : { broken };
+}
+
+/** What is wrong with how the brief orders the gate to be proved (empty list if it is fine). The order also counts
+ *  inside a code fence of the section, where a command belongs; the declaration does not. */
+function proveFailures(text) {
+  const field = `field "## ${BRIEF_SKILLS_SECTION}"`;
+  const forms = 'The two valid forms, paste one:\n    ' +
+    `- \`node "${path.join(SCRIPTS_DIR, 'prove.js').replace(/\\/g, '/')}" --lane T<n> --command "<your gate>"\`\n    - prove — does not apply: <reason>`;
+  const outside = briefSection(linesOutsideFence(text).join('\n'), BRIEF_SKILLS_SECTION);
+  if (outside === null) {
+    return [`${field}: MISSING, and it is where the brief says how the gate is proved. Fix: copy that heading from references/brief-template.md, exactly, with "## " in front. ${forms}`];
+  }
+  if (String(briefSection(text, BRIEF_SKILLS_SECTION) || '').split('\n').some((l) => proveCommand(l) !== null)) return [];
+  const declared = proveDeclaration(outside);
+  if (declared && declared.reason) return [];
+  return [declared
+    ? `${field}: the way out of \`prove\` is badly written ("${declared.broken.slice(0, 70)}"). Exact fix: "prove — does not apply: <reason>", with the reason after the colon. ${forms}`
+    : `${field}: it does not order the gate to be run with \`prove.js\`, so the receipt could take as run a proof that never ran; ` +
+      `a sentence that only mentions it does not count. ${forms}`];
+}
+
+/** Where the proofs are left: next to the ledger, shared by every worktree. */
+function proofsFolder(dir) {
+  const common = gitCommonDir(cwdUsable(dir));
+  return common === null ? null : path.join(common, 'orchestrator-proofs');
+}
+
+/** What IS in a working folder: `Map(path → git's sha of its content)`, with what is uncommitted and what is new and
+ *  untracked (not what git ignores). It is the CONTENT and not the commit on purpose: proving and then committing the
+ *  same thing is not a change, and making somebody repeat a half-hour suite over that would be a false red. It only
+ *  reads. `null` if git does not answer (with one minute per command: only the CLI runs this, and with the machine
+ *  loaded the usual 3 s are not enough in a big repo). */
+function folderContents(root) {
+  const o = { noBudget: true, limit: 60000, noTrim: true, maxBuffer: 64 * 1024 * 1024 };
+  const index = git(['ls-files', '-s', '-z'], root, o);
+  const touched = git(['ls-files', '-z', '-m', '-o', '--exclude-standard'], root, o);
+  if (index === null || touched === null) return null;
+  const there = new Map();
+  for (const l of index.split('\0')) {
+    const m = /^\d+ ([0-9a-f]+) \d\t([\s\S]+)$/.exec(l);
+    if (m) there.set(m[2], m[1]);
+  }
+  // What differs from the index is read from disk; `hash-object` applies the same filters as `git add` (line
+  // endings), so the sha is the one it will have once committed.
+  const onDisk = [];
+  for (const q of new Set(touched.split('\0').filter(Boolean))) {
+    const p = q.replace(/\/$/, '');   // a loose repository inside this one comes out as `lib/`
+    const abs = path.join(root, p);
+    let st = null;
+    try { st = fs.lstatSync(abs); } catch (_) { /* deleted */ }
+    if (st && st.isFile() && !/[\r\n]/.test(p)) { onDisk.push(p); continue; }
+    // The odd ones, one by one and the way git keeps them: a link is its target, and a repository inside, its commit.
+    const sha = !st ? ''
+      : st.isSymbolicLink() ? git(['hash-object', '--stdin'], root, Object.assign({ input: fs.readlinkSync(abs) }, o))
+        : st.isFile() ? git(['hash-object', '--', p], root, o)
+          : fs.existsSync(path.join(abs, '.git')) ? git(['rev-parse', 'HEAD'], abs, o) || 'no commits' : '';
+    if (sha === null) return null;
+    if (sha) there.set(p, sha.trim()); else there.delete(p);
+  }
+  if (onDisk.length) {
+    const shas = git(['hash-object', '--stdin-paths'], root, Object.assign({ input: onDisk.join('\n') + '\n' }, o));
+    const list = shas === null ? [] : shas.trim().split(/\s+/);
+    if (list.length !== onDisk.length) return null;
+    onDisk.forEach((p, i) => there.set(p, list[i]));
+  }
+  return there;
+}
+
+/** The trace `prove.js` left for a lane: `{path, trace, before, output}` or `{path, error}`. */
+function readProof(dir, lane) {
+  const base = proofsFolder(dir);
+  if (base === null) return { path: dir, error: 'it is not in a git repository' };
+  const file = path.join(base, `${lane}.json`);
+  try {
+    const trace = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const before = new Map(JSON.parse(fs.readFileSync(path.join(base, path.basename(trace.files)), 'utf8')));
+    if (typeof trace.command !== 'string' || typeof trace.folder !== 'string' || !('exit' in trace)) throw new Error('incomplete');
+    const output = path.join(base, path.basename(String(trace.output)));
+    if (!fs.statSync(output).isFile()) throw new Error('no output');   // it is what whoever verifies opens
+    return { path: file, trace, before, output };
+  } catch (e) {
+    return { path: file, error: e && e.code === 'ENOENT' ? (e.path === file ? 'it does not exist' : `${path.basename(String(e.path))} is missing`) : 'it cannot be read: `prove.js` writes it, nobody types it' };
+  }
+}
+
+/** The folder where the branch `branch` lives now (a worktree can be moved elsewhere), or `null`. */
+function worktreeOfBranch(cwd, branch) {
+  const list = String(git(['worktree', 'list', '--porcelain'], cwd, { noBudget: true }) || '');
+  const its = list.split(/\r?\n\r?\n/).map((b) => b.split(/\r?\n/)).find((b) => b.includes(`branch refs/heads/${branch}`));
+  const dir = its ? its[0].replace(/^worktree /, '') : null;
+  return dir !== null && fs.existsSync(dir) ? dir : null;
+}
+
+/** What `validate --receipt` says about the lane's proof: `{failures, warnings, line}`.
+ *  `state` is the receipt's STATE line; `delivered`, its FILES CHANGED; `papers`, the paths of the receipt and of the
+ *  brief, which are written after proving. */
+function gradeProof(brief, cwd, lane, state, delivered, papers) {
+  const out = { failures: [], warnings: [], line: null };
+  const section = briefSection(brief, BRIEF_SKILLS_SECTION);
+  if (section === null) return out;
+  const order = section.split('\n').map(proveCommand).find(Boolean);
+  if (!order) {
+    const declared = proveDeclaration(briefSection(linesOutsideFence(brief).join('\n'), BRIEF_SKILLS_SECTION));
+    // A brief from before this existed is not rejected over something it did not ask for: it is said who claims it.
+    if (!declared || !declared.reason) out.warnings.push('the brief did not order the gate to be run with `prove.js`: that the proof ran is what the lane says, not the machine. Open it yourself');
+    return out;
+  }
+  const written = dispatchFolder(brief);
+  const folder = written && fs.existsSync(written) ? written : null;   // already removed: there is nothing to compare with
+  const root = workRoot(cwdUsable(folder || cwd)) || cwd;
+  // Only whoever says it delivers is REJECTED; a BLOCKED lane may not have got as far as proving.
+  const serious = (txt) => (/^READY/i.test(state) ? out.failures : out.warnings).push(txt);
+  const p = readProof(root, lane);
+  if (p.error) {
+    serious(`there is no trace of the proof having run (${p.path}: ${p.error}). From the lane's folder, with the code exactly as it is handed over: ${order}`);
+    return out;
+  }
+  const t = p.trace;
+  const exited = t.exit === null ? t.signal : t.exit;
+  out.line = `PROOF: \`${t.command}\` exited with ${exited} (${t.end}, commit ${String(t.commit || 'none').slice(0, 7)}). Whole output: ${p.output}`;
+  // Where what was proved lives NOW: `git worktree move` changes the folder, not the branch. `null`: already removed.
+  const alive = fs.existsSync(t.folder) ? t.folder : worktreeOfBranch(root, t.branch);
+  if (folder && !sameFolder(alive || t.folder, root)) {
+    serious(`the proof ran in another folder (${t.folder}) and the lane's is ${root}: what was proved is not what it hands over`);
+    return out;
+  }
+  if (t.exit !== 0) {
+    const txt = `the gate exited with ${exited}: \`${t.command}\`, output in ${p.output}`;
+    if (/^READY\W*$/i.test(state)) out.failures.push(`${txt}. A READY receipt cannot carry the gate in red: fix it, or declare READY WITH DEVIATIONS and say why`);
+    else out.warnings.push(txt);
+  }
+  // The brief's command against the one that ran, regardless of quotes and spaces. It is warned about, not rejected: a
+  // lane may have to change a port. With the template's `<…>` gap there is nothing to compare.
+  const plain = (s) => String(s).replace(/["'`\\]/g, '').replace(/\s+/g, ' ').trim();
+  const asked = (/--command\s+(["'])(.*)\1/.exec(order) || [])[2];
+  if (asked && !/<[^>]*>/.test(asked) && plain(asked) !== plain(t.command)) out.warnings.push(`the brief orders \`${asked}\` and \`prove.js\` ran \`${t.command}\`: look at whether it proves the same`);
+  const blind = 'I did NOT check whether the code changed after the proof';
+  if (alive === null) { out.warnings.push(`the folder where it was proved is no longer there (${t.folder}): ${blind}`); return out; }
+  const before = p.before, now = folderContents(alive);
+  if (now === null) { serious(`git could not tell me what is in ${alive} now: ${blind}`); return out; }   // a READY does not go through blind
+  const changed = [...new Set([...before.keys(), ...now.keys()])].filter((q) => before.get(q) !== now.get(q)).sort();
+  // The orchestration's own papers are written AFTER proving, and that is normal.
+  const own = papers.map((x) => path.relative(realPathOf(alive), realPathOf(x)));
+  const count = changed.filter((q) => !/^\.orchestrator\//.test(q) && !own.some((x) => samePath(x, q)));
+  // Only the code THIS lane hands over is a reason to REJECT: in a shared folder, another lane's is not its own.
+  const code = count.filter((q) => !RE_DOCUMENT.test(q) && delivered.some((e) => (/^\.\.\.\//.test(e) ? matchesAbbreviated(e, q) : samePath(e, q))));
+  const list = (qs) => qs.slice(0, 5).join(', ') + (qs.length > 5 ? ` and ${qs.length - 5} more` : '');
+  if (code.length) serious(`the code changed after the proof (${list(code)}): what is handed over is not what was proved. Run again ${order}`);
+  const rest = count.filter((q) => !code.includes(q));
+  if (rest.length) out.warnings.push(`after the proof, ${list(rest)} changed too: a document, or a file the receipt does not name`);
+  return out;
+}
+
 /** Grades a BRIEF against the contract. `{failures, warnings}`.
  *  `options.reused` = that terminal was already dispatched another brief before. */
 function validateBrief(brief, cwd, options) {
@@ -12359,6 +12557,19 @@ function validateBrief(brief, cwd, options) {
   // "## Decisions already made", or declared "does not apply" with a reason. It applies to
   // EVERY brief (see `fixedRulesFailures`).
   failures.push(...fixedRulesFailures(text));
+
+  // 1-quater. THE GATE IS RUN BY `prove.js` (see `proveFailures`).
+  failures.push(...proveFailures(text));
+
+  // 1-quinquies. THE SECTIONS `review --brief` READS, with text: absent or empty, `review` answers "INCOMPLETE BRIEF"
+  // and launches nothing. An absent one that another step already demands (the list above, or the fixed rules) is not repeated.
+  for (const n of REVIEW_BRIEF_SECTIONS) {
+    const s = briefSection(text, n);
+    if (s !== null && String(s).trim()) continue;
+    if (s === null && (BRIEF_SECTIONS.includes(n) || n === BRIEF_DECISIONS_SECTION)) continue;
+    failures.push(`field "## ${n}": ${s === null ? 'MISSING' : 'it is EMPTY'}, and \`review --brief\` needs it (without it, it launches nothing: ` +
+      '"INCOMPLETE BRIEF"). Fix: copy that heading from references/brief-template.md, exactly, with "## " in front, and write its content below');
+  }
 
   // 2. "Lane size", with NORMAL or BIG. Without it, the lane lead does not know
   // whether it has to load `mini-orchestrator.md` or to split.
@@ -13902,6 +14113,7 @@ function cliMode(argv) {
 
     const failures = [];
     const warnings = []; // they are always printed, they do not reject: what could NOT be checked is said
+    let proofLine = null; // which gate `prove.js` ran and where its output is
     // The check of CHANGED FILES (`git status` below, the specs
     // map) looks at the tree of the `cwd`. If the receipt lives in ANOTHER git root (validating the receipt of a
     // worktree from the live folder), the check looks at the wrong tree: it WARNS, it does not block.
@@ -14065,6 +14277,13 @@ function cliMode(argv) {
         failures.push('FILES CHANGED carries no `git diff --stat` lines: paste the literal output, never from memory');
       } else if (!/\d+\s+files?\s+changed/i.test(filesSection || '')) {
         failures.push('FILES CHANGED does not carry the summary line of `git diff --stat` ("N file(s) changed..."): it does not look like a real diff, paste the whole output');
+      }
+      // THE PROOF RAN, AND ON THIS CODE: see `gradeProof`.
+      {
+        const state = (sectionOf(receipt, 'STATE') || '').split('\n').map((l) => l.trim()).find((l) => /^(READY|BLOCKED)/i.test(l)) || '';
+        const p = gradeProof(brief, cwd, lane, state, [...changed, ...nameStatus],
+          [receiptPath, briefArg].map((x) => path.resolve(cwd, x)));
+        failures.push(...p.failures); warnings.push(...p.warnings); proofLine = p.line;
       }
       // 3-bis. WHOEVER MAKES THE MESS CLEANS IT (the owner, 2026-09-16: "the orchestrator
       // is the one doing the cleaning up after its employees' work... or the same
@@ -14311,6 +14530,7 @@ function cliMode(argv) {
     // the warnings — what could NOT be checked — go afterwards, but they always go.
     if (!failures.length) {
       process.stdout.write(`OK — the receipt of lane ${lane} fits its brief mechanically. Now open the evidence: it is [D] until you do.\n`);
+      if (proofLine) process.stdout.write(proofLine + '\n');
       for (const a of warnings) process.stdout.write(`WARNING: ${a}\n`);
       // THE NEXT STEP IS STORED, because the one who needs it is not whoever runs
       // `validate` right now: it is the orchestrator when it looks at `status` and
@@ -14801,7 +15021,7 @@ function cliMode(argv) {
       // enough: a brief with only "What you do" accredited "received the brief"
       // without the yardstick it is measured with. "Empty" = no line with text
       // between its heading and the next `##`: it counts the same as absent.
-      const sections = ['What you do — and what you do NOT', 'Decisions already made', 'You are done when']
+      const sections = REVIEW_BRIEF_SECTIONS   // the same list `validate --brief` demands
         .map((nm) => ({ nm, s: briefSection(briefText, nm) }));
       const missing = sections.filter((x) => x.s === null || !String(x.s).trim()).map((x) => `«${x.nm}»`);
       if (missing.length) {
@@ -16110,9 +16330,11 @@ if (require.main !== module) {
     syncSkillPieces, hasSkillMark, SKILL_PARTS, skillFolder,
     heightsConfig, fragileNumber, airbagWarning, AIRBAG_WHY, AGENT_MARK,
     parsePsOrphans, psEtimeMs, CASE_INSENSITIVE_FS, orphanHookProcesses, warnOrphans, PS_MAC_BIN, PS_MAC_ARGS,
+    binInPath, // the installer looks for `git`, `gh`, `codex` and `node` the way the skill does
+    git, workRoot, proofsFolder, folderContents, // what `prove.js` uses
     // The adversarial suite measures IN PROCESS that the reader of the fixed rules
     // is linear (a line of thousands of spaces hung the earlier version).
-    itemBody, briefFixedRules, linesOutsideFence,
+    itemBody, briefFixedRules, linesOutsideFence, proveCommand, proveDeclaration,
   };
 } else {
 let code = 0;
