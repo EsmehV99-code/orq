@@ -4745,6 +4745,34 @@ function excludeOrchestratorFolder(ledgerFilePath) {
  *  A handover that already exists at the target with the same name is NOT
  *  overwritten: the source one is left where it is and counted separately. Losing
  *  somebody's handover is worse than leaving an old folder there one more day.
+ *
+ *  EACH FILE GOES CLAIM → COPY → UNLINK (Codex gpt-5.6-sol r11 on 1.2.0, MEDIUM):
+ *   1. CLAIM: the file is `rename`d to a private name in the SAME old folder,
+ *      `<name>.migrating-<pid>`. A rename inside one folder is atomic, so when two
+ *      hooks migrate at once each file goes to exactly one of them; the other one
+ *      gets ENOENT and counts nothing, because that file is somebody else's job.
+ *      Before the claim it was copy → stat → unlink straight on the source: the
+ *      loser counted as "clashed" a file the winner was moving, and the winner's
+ *      `unlink` could hit a source the loser still had open (on Windows that
+ *      fails, and the handover was left in both folders).
+ *   2. COPY with COPYFILE_EXCL from the claimed file to the target. If the target
+ *      already has that name, the claimed file gets its ORIGINAL name back and is
+ *      counted as clashed; if even that rename fails, it stays under the claimed
+ *      name. Duplicated is fixed by looking; lost is not.
+ *   3. UNLINK of the claimed file.
+ *  A CLAIM LEFT BEHIND by a process that died halfway (`*.migrating-<pid>` whose
+ *  pid is no longer alive) gets its original name back, if that name is free, and
+ *  is migrated like the rest; one whose process is alive is skipped, its owner
+ *  finishes it. No age heuristic.
+ *  THE BUDGET is checked BEFORE claiming a file, never between the claim and the
+ *  unlink: a claimed file is always finished.
+ *  "Only if that name is free" is a look (`lstat`) followed by a `rename`, not one
+ *  atomic step. Nothing in this function can fill that gap: a name `<x>` is only
+ *  ever re-created from a claim of `<x>`, and only one of `<x>` and its claims
+ *  exists at a time, because a claim is born by renaming `<x>` away.
+ *  Today the skill load runs under the ledger lock, so two loads of the SAME ledger
+ *  do not overlap; the claim makes this function safe on its own, without leaning
+ *  on that lock.
  *  Returns `{moved, clashed, removed}` or null if there was nothing to migrate. */
 function migrateOldHandovers(L, ledgerFilePath) {
   const old = oldHandoversFolder(ledgerFilePath);
@@ -4767,19 +4795,77 @@ function migrateOldHandovers(L, ledgerFilePath) {
   if (containedFolder(target, handoversRoot(ledgerFilePath)) === null) return null;
   let moved = 0, clashed = 0;
   const renamed = new Map();   // old path → new path, to fix the ledger
-  for (const n of names) {
+  const CLAIM_MARK = '.migrating-';
+  // The claimed file gets its original name back ONLY if that name is free: a
+  // `rename` on top of an existing file would replace it on macOS/Linux. If it
+  // cannot, it stays claimed — duplicated is fixed by looking; lost is not.
+  const giveBack = (claimed, source) => {
+    try { fs.lstatSync(source); return; } catch (e) { if (!e || e.code !== 'ENOENT') return; }
+    try { fs.renameSync(claimed, source); } catch (_) { /* it stays under the claimed name */ }
+  };
+  for (const name of names) {
     // The hook's budget rules: a huge old folder cannot leave the ledger blocked.
-    // Whatever is left is migrated on the next load.
+    // Whatever is left is migrated on the next load. It is checked HERE, before
+    // claiming, and nowhere else: a file already claimed is always finished.
     if (Date.now() > DEADLINE) break;
+    let n = name;
+    // A CLAIM LEFT BEHIND: `<original>.migrating-<pid>`. If its process is alive,
+    // that process is migrating it right now and it is not touched. If it died, the
+    // file gets its original name back (only if that name is free) and goes on
+    // below like any other. Our own pid can only be a leftover of a dead process
+    // that had the same pid: this one finishes every claim before the next name.
+    const leftover = /^(.+)\.migrating-([1-9]\d*)$/.exec(n);
+    if (leftover) {
+      if (Number(leftover[2]) !== process.pid && processAlive(leftover[2])) continue;
+      // Only a NORMAL FILE is a claim this function left: a folder or a link with
+      // that shape is not renamed (it would not be migrated either).
+      try { if (!fs.lstatSync(path.join(old, n)).isFile()) continue; } catch (_) { continue; }
+      const original = path.join(old, leftover[1]);
+      try { fs.lstatSync(original); continue; }   // the name is taken: it stays as it is
+      catch (e) { if (!e || e.code !== 'ENOENT') continue; }
+      try { fs.renameSync(path.join(old, n), original); }
+      catch (_) { continue; }   // ENOENT: another hook recovered it first
+      n = leftover[1];
+    }
     const source = path.join(old, n);
     // `lstat`: a link in the old folder is neither moved nor followed.
     let st;
     try { st = fs.lstatSync(source); if (!st.isFile()) continue; } catch (_) { continue; }
     const dest = path.join(target, n);
+    // The key is taken BEFORE the claim, from the ORIGINAL name: that is the path
+    // the ledger stores, not the claimed one.
+    const sourceKey = keyOfPath(source);
+    const claimed = source + CLAIM_MARK + process.pid;
+    // Our claimed name already taken can only be a leftover of a dead process that
+    // had our pid and whose original name was taken too (above). The claim would
+    // REPLACE it (`rename` replaces), so this file is not claimed: both stay.
+    // Only this process creates names with its pid, so here look-then-rename has
+    // no gap.
+    try { fs.lstatSync(claimed); clashed++; continue; }
+    catch (e) { if (!e || e.code !== 'ENOENT') { clashed++; continue; } }
+    // THE CLAIM. Losing it (ENOENT) means another hook claimed this file first: it
+    // is that hook's, and it is not counted here. Any other failure leaves the file
+    // where it was, counted as clashed, and it is tried again on the next load. On
+    // Windows that is a file open somewhere else without delete sharing; the copy
+    // → unlink of before failed on that same file at the `unlink`, leaving it in
+    // both folders.
+    try { fs.renameSync(source, claimed); }
+    catch (e) {
+      if (e && e.code === 'ENOENT') continue;
+      clashed++;
+      continue;
+    }
+    // From here on the file is ours and it is finished, whatever happens.
+    try {
+      // The claimed file is looked at again: it is the one that is copied, and its
+      // size and date are what the copy is compared with below.
+      st = fs.lstatSync(claimed);
+      if (!st.isFile()) { giveBack(claimed, source); continue; }
+    } catch (_) { giveBack(claimed, source); continue; }
     try {
       // COPYFILE_EXCL fails if the target already exists — without the gap between
       // `existsSync` and the write, which is where another terminal could slip in.
-      fs.copyFileSync(source, dest, fs.constants.COPYFILE_EXCL);
+      fs.copyFileSync(claimed, dest, fs.constants.COPYFILE_EXCL);
       // A MOVE keeps the date. The copy does not on macOS/Linux (Windows does):
       // without this, a 40-day-old handover came out of the migration born today
       // and the cleanup by age, right afterwards, no longer saw it as old.
@@ -4791,7 +4877,7 @@ function migrateOldHandovers(L, ledgerFilePath) {
       // (Codex gpt-5.6-sol, rounds 7 and 8 of the CI-portability fix, MEDIUM).
       let stable = false;
       try {
-        const after = fs.lstatSync(source);
+        const after = fs.lstatSync(claimed);
         stable = after.isFile() && after.size === st.size && after.mtimeMs === st.mtimeMs;
       } catch (_) { stable = false; }
       try {
@@ -4801,13 +4887,18 @@ function migrateOldHandovers(L, ledgerFilePath) {
       // The original is only deleted AFTER the copy is complete: if something blows
       // up halfway, the worst that happens is that the handover exists twice.
       // Duplicated is fixed by looking; lost is not.
-      // The key is taken BEFORE the `unlink`, as the cleanup by age does: afterwards
-      // only the folder resolves (Codex gpt-5.6-sol r11, MEDIUM).
-      const sourceKey = keyOfPath(source);
-      fs.unlinkSync(source);
+      // The key was taken BEFORE the claim (above), as the cleanup by age does:
+      // afterwards only the folder resolves (Codex gpt-5.6-sol r11, MEDIUM).
+      fs.unlinkSync(claimed);
       renamed.set(sourceKey, dest);
       moved++;
-    } catch (_) { clashed++; }
+    } catch (_) {
+      // A clash at the target, or an `unlink` that failed after a good copy: the
+      // file gets its original name back, so no `*.migrating-*` is left behind and
+      // the path the ledger stores still exists.
+      clashed++;
+      giveBack(claimed, source);
+    }
   }
   // THE STORED PATHS ARE FIXED HERE. The ledger stores ABSOLUTE paths
   // (`L.handovers[].path`, `sessions[].handover_written`, `handover_requested`); if

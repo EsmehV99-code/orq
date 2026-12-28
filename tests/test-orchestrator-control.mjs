@@ -6467,6 +6467,283 @@ console.log('\n45. HANDOVER MIGRATION — `.orchestrator/handovers`, and the sto
     rNoOld.code === 0 && !fs.existsSync(path.join(noOldDir, 'orchestrator-handovers')));
 }
 
+console.log('\n45b. HANDOVER MIGRATION — atomic claim: two hooks at once, an abandoned claim, a clash (Codex gpt-5.6-sol r11 on 1.2.0, MEDIUM)');
+{
+  // Each file is CLAIMED with a `rename` to `<name>.migrating-<pid>` before it is
+  // copied (scripts/orchestrator-control.js, `migrateOldHandovers`). What is checked
+  // here: two hooks migrating the same old folder at once lose nothing, duplicate
+  // nothing and leave no claim behind; a claim abandoned by a dead process is
+  // migrated under its original name; a live one is left alone; a clash at the
+  // target gives the file its original name back. And a MUTANT for each, because a
+  // check that cannot fail is decoration.
+  const { spawn } = await import('node:child_process');
+  const ev45b = (dir, sid) => ({
+    hook_event_name: 'PreToolUse', tool_name: 'Skill', cwd: dir, session_id: sid, tool_input: { skill: 'orq' },
+  });
+  // Two (or more) hooks launched AT ONCE with `spawn`, and waited for together.
+  const together45b = (jobs) => Promise.all(jobs.map(({ bin, env, payload }) => new Promise((resolve) => {
+    const c = spawn('node', [bin], {
+      cwd: repo, windowsHide: true,
+      env: { ...process.env, ORCH_CONFIG: NO_CONFIG, CLAUDE_CONFIG_DIR: TOY_SETTINGS, ...env },
+    });
+    let out = '', err = '';
+    c.stdout.on('data', (d) => { out += d; });
+    c.stderr.on('data', (d) => { err += d; });
+    const killer = setTimeout(() => { try { c.kill(); } catch { /* gone */ } }, 30000);
+    c.on('error', (e) => { clearTimeout(killer); resolve({ code: -1, out, err: String(e) }); });
+    c.on('close', (code) => { clearTimeout(killer); resolve({ code, out, err }); });
+    c.stdin.end(JSON.stringify(payload));
+  })));
+  // A fresh folder whose ledger(s) are ALREADY started (so the load under test is
+  // not the first one), and then the old folder with `files` in it.
+  const scene45b = (tag, ledgerNames, files) => {
+    const dir = fs.mkdtempSync(path.join(root, `orch-claim-${tag}-`));
+    const cfg = fs.mkdtempSync(path.join(root, `orch-cfg-claim-${tag}-`));
+    const ledgers = ledgerNames.map((n) => path.join(dir, n));
+    ledgers.forEach((lp, i) => fire(ev45b(dir, `t45b-${tag}-start-${i}`), HOOK, { ORCH_CONTROL_STATE: lp, CLAUDE_CONFIG_DIR: cfg }));
+    const oldDir = path.join(dir, 'orchestrator-handovers');
+    fs.mkdirSync(oldDir, { recursive: true });
+    for (const [n, body] of files) fs.writeFileSync(path.join(oldDir, n), body);
+    return { dir, cfg, ledgers, oldDir, newDir: path.join(dir, '.orchestrator', 'handovers') };
+  };
+  const envOf45b = (s, i = 0) => ({ ORCH_CONTROL_STATE: s.ledgers[i], CLAUDE_CONFIG_DIR: s.cfg });
+  const list45b = (dir) => { try { return fs.readdirSync(dir); } catch { return []; } };
+  const read45b = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } };
+  const claims45b = (s) => [...list45b(s.oldDir), ...list45b(s.newDir)].filter((n) => /\.migrating-\d+$/.test(n));
+  const log45b = (s) => s.ledgers.map((lp) => read45b(lp.replace(/\.json$/, '') + '.log') || '').join('\n');
+  const movedSum45b = (txt) => [...txt.matchAll(/\thandovers\tmoved (\d+) to/g)].reduce((a, m) => a + Number(m[1]), 0);
+  // The SAME judge for the healthy runs and for the mutant: each field is one check.
+  const judge45b = (s, files, runs) => {
+    const inNew = list45b(s.newDir);
+    const inOld = list45b(s.oldDir);
+    const lost = files.filter(([n, body]) => read45b(path.join(s.newDir, n)) !== body).map(([n]) => n);
+    const strangers = inNew.filter((n) => !files.some(([f]) => f === n));
+    const twice = files.map(([n]) => n).filter((n) => inNew.includes(n) && inOld.some((o) => o === n || o.startsWith(n + '.migrating-')));
+    const log = log45b(s);
+    const j = {
+      exits: runs.every((r) => r.code === 0),
+      allThere: lost.length === 0,
+      noDuplicate: twice.length === 0 && strangers.length === 0,
+      noClaims: claims45b(s).length === 0,
+      oldGone: !fs.existsSync(s.oldDir),
+      noFalseClash: movedSum45b(log) === files.length && !/not moved/.test(log),
+    };
+    j.detail = JSON.stringify({ lost, strangers, twice, claims: claims45b(s), inOld, moved: movedSum45b(log),
+      notMoved: (log.match(/[^\n]*not moved[^\n]*/g) || []).map((l) => l.split('\t').pop()),
+      codes: runs.map((r) => r.code), err: runs.map((r) => r.err.slice(0, 200)) });
+    return j;
+  };
+  const N45B = 6;
+  const files45b = Array.from({ length: N45B }, (_, i) => [`HANDOVER-race${i}-20260101-0000.md`, `# handover ${i} of the race\n`]);
+
+  // (a) TWO HOOKS AT ONCE, the way the brief says: the SAME ledger, two `spawn`s.
+  // Careful: the skill load runs under the LEDGER LOCK, so these two do not
+  // overlap inside the migration — this is the CONTROL of the normal case.
+  const sSame = scene45b('same', ['orchestrator-state.json'], files45b);
+  const runsSame = await together45b([0, 1].map((i) => ({ bin: HOOK, env: envOf45b(sSame), payload: ev45b(sSame.dir, `t45b-same-${i}`) })));
+  const jSame = judge45b(sSame, files45b, runsSame);
+  assert(`(a) two hooks at once on the SAME ledger: both exit 0 and the ${N45B} handovers are in the new folder, none lost`,
+    jSame.exits && jSame.allThere, jSame.detail);
+  assert('  ...none duplicated (nothing left in the old folder too), no `*.migrating-*` left, and the old folder is gone',
+    jSame.noDuplicate && jSame.noClaims && jSame.oldGone, jSame.detail);
+  assert('  ...and the logbooks add up to exactly "moved 6", with no "not moved"', jSame.noFalseClash, jSame.detail);
+
+  // (a') THE REAL OVERLAP: two hooks that do NOT share the lock (two ledgers over
+  // the same folder) and, in a TEST COPY of the script, (1) a START LINE: each one
+  // signs in a folder next to the ledgers and waits (4 s at most) until both have
+  // signed, so that both enter the loop together whatever their start-up took, and
+  // (2) a 250 ms wait right after each claim, so that they stay inside the loop at
+  // the same time. The production script gets no environment variable for this:
+  // both live only in the copy.
+  const DELAY45B = 250;
+  const claimLine45b = 'try { fs.renameSync(source, claimed); }';
+  const claimedLine45b = 'const claimed = source + CLAIM_MARK + process.pid;';
+  const markLine45b = "const CLAIM_MARK = '.migrating-';";
+  const relookLine45b = 'st = fs.lstatSync(claimed);';
+  const guardLine45b = 'try { fs.lstatSync(claimed); clashed++; continue; }';
+  const count45b = (needle) => source.split(needle).length - 1;
+  const lines45b = [claimLine45b, claimedLine45b, markLine45b, relookLine45b, guardLine45b];
+  assert('preparation of the copies: the claim, claimed-name, claim-mark, second-look and taken-claim lines each appear ONCE in the script',
+    lines45b.every((l) => count45b(l) === 1), lines45b.map((l) => count45b(l)).join(', '));
+  const startLine45b = `${markLine45b} { const bar = path.join(path.dirname(ledgerFilePath), 'start-line-45b');` +
+    ' try { fs.mkdirSync(bar, { recursive: true }); fs.writeFileSync(path.join(bar, String(process.pid)), ""); } catch (_) {}' +
+    ' const until = Date.now() + 4000; while (Date.now() < until) { let k = 0; try { k = fs.readdirSync(bar).length; } catch (_) {}' +
+    ' if (k >= 2) break; sleepMs(20); } }';
+  const slow45b = path.join(root, 'm45b-slow-claim.js');
+  fs.writeFileSync(slow45b, source
+    .replace(markLine45b, startLine45b)
+    .replace(claimLine45b, `try { fs.renameSync(source, claimed); sleepMs(${DELAY45B}); }`));
+  // MUTANT 1 — WITHOUT THE CLAIM, as it was in 1.2.0: the "claimed" file is the
+  // source itself (look → copy → unlink straight on it), with the same start line
+  // and the same wait in the same place (after looking at the file, before copying
+  // it). The second look at the claimed file goes too: 1.2.0 did not have it, and
+  // with it the slower hook skipped every file in silence instead of clashing.
+  const noClaim45b = path.join(root, 'm45b-no-claim.js');
+  fs.writeFileSync(noClaim45b, source
+    .replace(markLine45b, startLine45b)
+    .replace(claimedLine45b, 'const claimed = source; // MUTANT 45b: no claim')
+    .replace(guardLine45b, "try { throw Object.assign(new Error('MUTANT 45b: no guard'), { code: 'ENOENT' }); }")
+    .replace(claimLine45b, `try { fs.lstatSync(claimed); sleepMs(${DELAY45B}); }`)
+    .replace(relookLine45b, '/* MUTANT 45b: no second look */'));
+  const race45b = async (tag, bin) => {
+    const s = scene45b(tag, ['orchestrator-state.json', 'orchestrator-state-b.json'], files45b);
+    const runs = await together45b([0, 1].map((i) => ({ bin, env: envOf45b(s, i), payload: ev45b(s.dir, `t45b-${tag}-${i}`) })));
+    return { s, j: judge45b(s, files45b, runs) };
+  };
+  const movedBy45b = (s) => [0, 1].map((i) => movedSum45b(read45b(s.ledgers[i].replace(/\.json$/, '') + '.log') || ''));
+  // A hook paused for longer than the wait (a loaded runner) can let the other one
+  // take every file: then nothing was raced. That run is REPEATED (3 attempts at
+  // most, each one printed), it is not read as a pass or as a failure.
+  let slow = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    slow = await race45b(`overlap-${attempt}`, slow45b);
+    const m = movedBy45b(slow.s);
+    console.log(`  (attempt ${attempt} of (a'): the two hooks moved ${m.join(' + ')})`);
+    if (m.every((k) => k > 0)) break;
+  }
+  assert(`(a') two hooks REALLY at once (no shared lock, a wait after each claim): BOTH moved some of the ${N45B} — the race was raced`,
+    movedBy45b(slow.s).every((k) => k > 0), slow.j.detail);
+  assert(`  ...both exit 0, the ${N45B} are in the new folder, none lost`, slow.j.exits && slow.j.allThere, slow.j.detail);
+  assert('  ...none duplicated, no `*.migrating-*` left, and the old folder is gone',
+    slow.j.noDuplicate && slow.j.noClaims && slow.j.oldGone, slow.j.detail);
+  assert('  ...and the loser of each claim counts NOTHING: the two logbooks add up to exactly "moved 6", with no "not moved"',
+    slow.j.noFalseClash, slow.j.detail);
+  let mut1 = null, red1 = [];
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    mut1 = await race45b(`no-claim-${attempt}`, noClaim45b);
+    red1 = ['allThere', 'noDuplicate', 'noClaims', 'oldGone', 'noFalseClash'].filter((k) => !mut1.j[k]);
+    console.log(`  (MUTANT 1, attempt ${attempt}: checks that went red: ${red1.join(', ') || 'none'}; moved: ${movedBy45b(mut1.s).join(' + ')})`);
+    if (red1.length) break;
+  }
+  assert('(d) MUTANT 1 — without the claim (copy → unlink straight on the source), the same race turns at least one check of (a\') RED',
+    red1.length > 0, mut1.j.detail);
+
+  // (b) A CLAIM ABANDONED by a process that died: it comes back under its
+  // original name and is migrated like the rest.
+  const alive45b = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return !!e && e.code === 'EPERM'; } };
+  let deadPid45b = 999999;
+  while (alive45b(deadPid45b)) deadPid45b += 2;
+  const abandoned45b = [[`HANDOVER-x.md.migrating-${deadPid45b}`, '# claimed by a process that died halfway\n']];
+  const runAbandoned45b = (tag, bin) => {
+    const s = scene45b(tag, ['orchestrator-state.json'], abandoned45b);
+    const r = fire(ev45b(s.dir, `t45b-${tag}`), bin, envOf45b(s));
+    return { s, r };
+  };
+  const ab = runAbandoned45b('abandoned', HOOK);
+  assert(`(b) a \`HANDOVER-x.md.migrating-${deadPid45b}\` (dead pid) ends up migrated as \`HANDOVER-x.md\` in the new folder`,
+    ab.r.code === 0 && read45b(path.join(ab.s.newDir, 'HANDOVER-x.md')) === abandoned45b[0][1],
+    JSON.stringify({ code: ab.r.code, inNew: list45b(ab.s.newDir), inOld: list45b(ab.s.oldDir) }));
+  assert('  ...with no `*.migrating-*` left anywhere, and the old folder is gone',
+    claims45b(ab.s).length === 0 && !fs.existsSync(ab.s.oldDir),
+    JSON.stringify({ inNew: list45b(ab.s.newDir), inOld: list45b(ab.s.oldDir) }));
+  // MUTANT 2 — without the recovery of abandoned claims.
+  const leftoverLine45b = 'const leftover = /^(.+)\\.migrating-([1-9]\\d*)$/.exec(n);';
+  assert('preparation of mutant 2: the abandoned-claim line appears ONCE in the script', count45b(leftoverLine45b) === 1,
+    `occurrences: ${count45b(leftoverLine45b)}`);
+  const noRecover45b = path.join(root, 'm45b-no-recovery.js');
+  fs.writeFileSync(noRecover45b, source.replace(leftoverLine45b, 'const leftover = null; // MUTANT 45b: no recovery'));
+  const abM = runAbandoned45b('abandoned-mutant', noRecover45b);
+  assert('(d) MUTANT 2 — without the recovery, (b) goes RED: there is no `HANDOVER-x.md` in the new folder and a claim is left',
+    read45b(path.join(abM.s.newDir, 'HANDOVER-x.md')) === null && claims45b(abM.s).length > 0,
+    JSON.stringify({ inNew: list45b(abM.s.newDir), inOld: list45b(abM.s.oldDir) }));
+
+  // (b') A LIVE claim (the pid of this very test) is not touched: its owner is
+  // migrating it right now.
+  const liveName45b = `HANDOVER-live.md.migrating-${process.pid}`;
+  const sLive = scene45b('live', ['orchestrator-state.json'], [[liveName45b, '# being migrated by a live process\n']]);
+  const rLive = fire(ev45b(sLive.dir, 't45b-live'), HOOK, envOf45b(sLive));
+  assert('(b\') a claim whose pid is ALIVE is left alone: still in the old folder, nothing called `HANDOVER-live.md` in the new one, old folder kept',
+    rLive.code === 0 && read45b(path.join(sLive.oldDir, liveName45b)) === '# being migrated by a live process\n' &&
+    read45b(path.join(sLive.newDir, 'HANDOVER-live.md')) === null && fs.existsSync(sLive.oldDir),
+    JSON.stringify({ code: rLive.code, inNew: list45b(sLive.newDir), inOld: list45b(sLive.oldDir) }));
+
+  // (c) A CLASH is still protected: the file gets its original name back.
+  const runClash45b = (tag, bin) => {
+    const s = scene45b(tag, ['orchestrator-state.json'], [['HANDOVER-clash-20260101-0000.md', '# still in the old folder\n']]);
+    fs.mkdirSync(s.newDir, { recursive: true });
+    fs.writeFileSync(path.join(s.newDir, 'HANDOVER-clash-20260101-0000.md'), '# already in the new folder\n');
+    const r = fire(ev45b(s.dir, `t45b-${tag}`), bin, envOf45b(s));
+    return { s, r };
+  };
+  const cl = runClash45b('clash', HOOK);
+  const clLog = log45b(cl.s);
+  assert('(c) a clash at the target: the source is back under its ORIGINAL name, with its content, and no `*.migrating-*` is left',
+    cl.r.code === 0 && read45b(path.join(cl.s.oldDir, 'HANDOVER-clash-20260101-0000.md')) === '# still in the old folder\n' &&
+    claims45b(cl.s).length === 0, JSON.stringify({ code: cl.r.code, inOld: list45b(cl.s.oldDir) }));
+  assert('  ...the one already in the new folder is untouched, and the logbook says "moved 0", "1 not moved", "old folder kept"',
+    read45b(path.join(cl.s.newDir, 'HANDOVER-clash-20260101-0000.md')) === '# already in the new folder\n' &&
+    /\thandovers\tmoved 0 to [^\n]*, 1 not moved [^\n]*, old folder kept/.test(clLog),
+    (clLog.match(/[^\n]*\thandovers\tmoved[^\n]*/g) || []).join(' | '));
+  // MUTANT 3 — without giving the name back after a clash.
+  const giveBackLine45b = 'const giveBack = (claimed, source) => {';
+  assert('preparation of mutant 3: the give-back line appears ONCE in the script', count45b(giveBackLine45b) === 1,
+    `occurrences: ${count45b(giveBackLine45b)}`);
+  const noGiveBack45b = path.join(root, 'm45b-no-give-back.js');
+  fs.writeFileSync(noGiveBack45b, source.replace(giveBackLine45b, `${giveBackLine45b} return; // MUTANT 45b: never gives the name back`));
+  const clM = runClash45b('clash-mutant', noGiveBack45b);
+  assert('(d) MUTANT 3 — without giving the name back, (c) goes RED: the original name is missing and a claim is left',
+    read45b(path.join(clM.s.oldDir, 'HANDOVER-clash-20260101-0000.md')) === null && claims45b(clM.s).length > 0,
+    JSON.stringify({ inOld: list45b(clM.s.oldDir) }));
+
+  // (e) A LEFTOVER WITH OUR OWN PID whose original name is ALSO there (Codex
+  // gpt-5.6-sol, r1 of this lane, HIGH): claiming the original would REPLACE that
+  // leftover. The hook's pid is not known before it starts, so a TEST COPY of the
+  // script uses the dead pid as "its own" pid (in the claimed name and in the
+  // own-pid check); nothing else changes.
+  const ownLine45b = 'if (Number(leftover[2]) !== process.pid && processAlive(leftover[2])) continue;';
+  assert('preparation of (e): the own-pid line appears ONCE in the script', count45b(ownLine45b) === 1,
+    `occurrences: ${count45b(ownLine45b)}`);
+  const asDead45b = (text) => text
+    .replace(claimedLine45b, `const claimed = source + CLAIM_MARK + ${deadPid45b};`)
+    .replace(ownLine45b, `if (Number(leftover[2]) !== ${deadPid45b} && processAlive(leftover[2])) continue;`);
+  const ownPid45b = path.join(root, 'm45b-own-pid.js');
+  fs.writeFileSync(ownPid45b, asDead45b(source));
+  const ownGuardless45b = path.join(root, 'm45b-own-pid-no-guard.js');
+  fs.writeFileSync(ownGuardless45b, asDead45b(source)
+    .replace(guardLine45b, "try { throw Object.assign(new Error('MUTANT 45b: no guard'), { code: 'ENOENT' }); }"));
+  const runOwn45b = (tag, bin) => {
+    const s = scene45b(tag, ['orchestrator-state.json'], [
+      ['HANDOVER-y.md', '# the original\n'],
+      [`HANDOVER-y.md.migrating-${deadPid45b}`, '# a leftover with our pid\n'],
+    ]);
+    const r = fire(ev45b(s.dir, `t45b-${tag}`), bin, envOf45b(s));
+    return { s, r };
+  };
+  const own = runOwn45b('own-pid', ownPid45b);
+  const ownDetail = (o) => JSON.stringify({ code: o.r.code, inOld: list45b(o.s.oldDir), inNew: list45b(o.s.newDir),
+    leftover: read45b(path.join(o.s.oldDir, `HANDOVER-y.md.migrating-${deadPid45b}`)) });
+  assert('(e) a leftover with our own pid AND its original name both there: the leftover keeps its content, the original stays, "1 not moved"',
+    own.r.code === 0 && read45b(path.join(own.s.oldDir, `HANDOVER-y.md.migrating-${deadPid45b}`)) === '# a leftover with our pid\n' &&
+    read45b(path.join(own.s.oldDir, 'HANDOVER-y.md')) === '# the original\n' && /, 1 not moved /.test(log45b(own.s)),
+    ownDetail(own));
+  const ownM = runOwn45b('own-pid-mutant', ownGuardless45b);
+  assert('(d) MUTANT 4 — without the taken-claim check, (e) goes RED: the leftover\'s content is gone',
+    read45b(path.join(ownM.s.oldDir, `HANDOVER-y.md.migrating-${deadPid45b}`)) !== '# a leftover with our pid\n', ownDetail(ownM));
+
+  // (f) A FOLDER shaped like a dead claim is not renamed: only a normal file is a
+  // claim this function left.
+  const fileOnlyLine45b = 'try { if (!fs.lstatSync(path.join(old, n)).isFile()) continue; } catch (_) { continue; }';
+  assert('preparation of (f): the leftover-is-a-file line appears ONCE in the script', count45b(fileOnlyLine45b) === 1,
+    `occurrences: ${count45b(fileOnlyLine45b)}`);
+  const noFileOnly45b = path.join(root, 'm45b-leftover-folder.js');
+  fs.writeFileSync(noFileOnly45b, source.replace(fileOnlyLine45b, '/* MUTANT 45b: any leftover shape */'));
+  const runFolder45b = (tag, bin) => {
+    const s = scene45b(tag, ['orchestrator-state.json'], []);
+    const folder = path.join(s.oldDir, `HANDOVER-d.md.migrating-${deadPid45b}`);
+    fs.mkdirSync(folder);
+    fs.writeFileSync(path.join(folder, 'inside.txt'), 'x\n');
+    const r = fire(ev45b(s.dir, `t45b-${tag}`), bin, envOf45b(s));
+    return { s, r, folder };
+  };
+  const fo = runFolder45b('folder', HOOK);
+  assert('(f) a FOLDER named like a dead claim stays where it is, under that name; nothing called `HANDOVER-d.md` appears',
+    fo.r.code === 0 && fs.existsSync(path.join(fo.folder, 'inside.txt')) && !list45b(fo.s.oldDir).includes('HANDOVER-d.md') &&
+    !list45b(fo.s.newDir).includes('HANDOVER-d.md'), JSON.stringify({ code: fo.r.code, inOld: list45b(fo.s.oldDir) }));
+  const foM = runFolder45b('folder-mutant', noFileOnly45b);
+  assert('(d) MUTANT 5 — without the is-a-file check, (f) goes RED: the folder was renamed to `HANDOVER-d.md`',
+    list45b(foM.s.oldDir).includes('HANDOVER-d.md'), JSON.stringify({ inOld: list45b(foM.s.oldDir) }));
+}
+
 console.log('\n46. explicit `review --model <x>` — positive control of point D');
 {
   const r46 = cliRev(['review', '--lane', 'T90-explicit-model', '--model', 'gpt-9-other'],
