@@ -116,11 +116,11 @@ ends…). It **warns, it does not block**; the only exception is the `orchestrat
 does cut when the orchestrator tries to edit code ([`references/control-phase-1-and-2.md`](references/control-phase-1-and-2.md)).
 The **pulse** is an automatic look every 5 minutes (a `Monitor` that runs `pulse`) so that nothing —
 a ready PR, an expired wait — sits there without anyone seeing it.
-**Smaller context windows:** the two heights in `orchestrator.config.json` (`warn_tokens` 500,000,
-`airbag_tokens` 600,000) are absolute token counts, and the `%` the board shows is over a 1,000,000-token
-window, hard-wired today. With a 200k model the warnings never arrive before Claude Code's own
-compaction: set the heights to fit (e.g. 100,000 / 120,000) and they fire where they should, but the `%`
-column keeps reading over the million (known limit, on the list for 1.2.1).
+**Smaller context windows:** `model_window_tokens` in `orchestrator.config.json` sets the model's window
+(1,000,000 by default) and the `%` the board shows is read over it. The two heights (`warn_tokens`
+500,000, `airbag_tokens` 600,000) are absolute token counts and must fit inside that window. With a 200k
+model set `model_window_tokens` to 200,000 and the heights to fit (e.g. 100,000 / 120,000): the warnings
+fire before Claude Code's own compaction, and a session at 110,000 tokens reads 55%.
 
 **The closed batch.** When the owner considers the work finished, they type `/orq-batch-closed`: an
 8-step script that stops if any lane did not bring a receipt, removes the worktrees that are already

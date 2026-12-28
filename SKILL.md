@@ -152,7 +152,7 @@ description: Turns THIS terminal into the ORCHESTRATOR of several terminals/agen
 | Part | Where | What it is |
 |---|---|---|
 | The program | `scripts/orchestrator-control.js` | the hook Claude Code runs on every action, and the subcommands (`start`, `pulse`, `validate`, `review`, `rule`, `agents`, `baseline`…) |
-| The thresholds and the brakes | `orchestrator.config.json` | warning at 500k, airbag at 600k, 3 compactions per brief, `orchestrator_builds` brake, `own_reading_lines` (400 lines read per turn) and `injected_handover_kb` (16 KB of handover when coming back from compacting) |
+| The thresholds and the brakes | `orchestrator.config.json` | warning at 500k, airbag at 600k, `model_window_tokens` (the model's window, 1,000,000 by default), 3 compactions per brief, `orchestrator_builds` brake, `own_reading_lines` (400 lines read per turn) and `injected_handover_kb` (16 KB of handover when coming back from compacting) |
 | The three agents | `agents/` | lane-lead (Opus), disposable-reader (Haiku, read-only), receipt-verifier (Sonnet, no editing). Loading the skill copies them to `~/.claude/agents/` with the `managed-by` mark; one of your own agents with the same name is left untouched |
 | The state | `<orchestrated repo>/.git/orchestrator-state.json` (+ log, reviews) and `.orchestrator/handovers/` | what the hook knows: program, lanes, waits, compactions, receipts |
 | The `/dashboard` command | `commands/dashboard.md` | `/orq` **IS this skill** (its `name:`), not a command that calls something else: you type `/orq` and the hook starts. `/dashboard` opens a SNAPSHOT of this terminal's state (`scripts/dashboard.js`) only when the owner types it |

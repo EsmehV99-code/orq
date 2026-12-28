@@ -44,7 +44,7 @@ Out comes one row per session with its **real context** (read from its transcrip
 its percentage, where it is working, and when it was last seen; sorted from fullest to emptiest.
 
 **One single percentage, and it is the one Claude Code shows** *(owner's rule, 2026-09-15)*: the
-model's window is **1,000,000 tokens = 100%**. A session at 403,353 tokens reads **40%**, period.
+model's window is **1,000,000 tokens = 100%** (the default `model_window_tokens`). A session at 403,353 tokens reads **40%**, period.
 **Your load ceiling** is the **half-height mark** (`warn_tokens` in `orchestrator.config.json`) laid
 over that million: today 500,000, i.e. **50%** — not the airbag (`airbag_tokens` = your own
 `autoCompactWindow`, today 600,000 = 60%, which is only the safety net that compacts if nobody obeyed

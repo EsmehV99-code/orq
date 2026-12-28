@@ -300,7 +300,7 @@ running at the same time, without touching each other.)*
 | What happens on its own | The exact detail | Where it lives |
 |---|---|---|
 | Memory at half | At **500,000** tokens it warns that same terminal: "write your note now" | `orchestrator.config.json` (`warn_tokens`); gate `own_load` |
-| Memory nearly full | At **600,000** it summarizes itself. The whole window is 1,000,000, i.e. 100% | `orchestrator.config.json` (`airbag_tokens`); `autoCompactWindow` in `settings.json` |
+| Memory nearly full | At **600,000** it summarizes itself. The whole window is 1,000,000 (`model_window_tokens`), i.e. 100% | `orchestrator.config.json` (`airbag_tokens`); `autoCompactWindow` in `settings.json` |
 | The same terminal keeps going | On returning from summarizing itself, the first thing it receives is its own note. **Nobody closes or relaunches terminals** | `<repo root>/.orchestrator/handovers/`; gate `lane_handoff` |
 | On the third time | A new, complete brief, to that same terminal | `orchestrator.config.json` (`compactions_per_brief`) |
 | When done, it cleans up its own mess | The receipt has to say "Temporaries deleted: yes" with the list. A "no" gets sent back | `references/receipt-template.md` |

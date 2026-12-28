@@ -167,7 +167,10 @@ const SESSIONS_MAX     = 50;
 // 100 %. The hook does NOT divide by `autoCompactWindow`. Measured that day:
 // session 7c0b226b had 403,353 tokens and the board has to say 40 %, not 73 %.
 // "550k is 55% of 1million which is 100%, don't tangle me up with another percentage".
-const MODEL_WINDOW     = 1000000;
+// Since 1.3.0 the window is CONFIGURABLE: `model_window_tokens` in
+// orchestrator.config.json (see `modelWindow()`). This million stays the DEFAULT,
+// so the owner's rule above is still what happens when nobody sets the key.
+const DEFAULT_MODEL_WINDOW = 1000000;
 // And the ceiling for "loaded terminal" is the HALF HEIGHT (`warn_tokens` in
 // orchestrator.config.json), expressed over that million: 500,000 → 0.50 → 50 %.
 // The airbag (`airbag_tokens` = autoCompactWindow, 600,000 → 60 % since the
@@ -3685,7 +3688,8 @@ function settingsPath() {
  *  fall back to the earlier behaviour (settings.json as the single ceiling).
  *
  *  Validation, inventing nothing: real integers (a `"500000"` or a `[500000]` are
- *  not) and `0 < warn < airbag <= 1,000,000`. A warning ABOVE the airbag is not a
+ *  not) and `0 < warn < airbag <= modelWindow()` (1,000,000 unless
+ *  `model_window_tokens` says otherwise). A warning ABOVE the airbag is not a
  *  calibration: it is a warning that never arrives in time, and we prefer to keep
  *  quiet over pretending there are two heights. */
 let CONFIG_CACHE;
@@ -3695,6 +3699,13 @@ function heightsConfig() {
   // The null is not cached: the deadline is not recovered, but neither is an
   // "absent config" left fixed when it does exist.
   if (Date.now() > DEADLINE) return null;
+  // The window is resolved FIRST: if the budget ran out right between the check
+  // above and `rawConfig()`, the window would be the uncached default, and caching
+  // heights validated against a window nobody read would fix them for the process.
+  // And the clock is looked at AGAIN: reading the window may have spent the rest of
+  // the budget, and this function's own read must not start late. (Codex Sol r1, T3.)
+  modelWindow();
+  if (MODEL_WINDOW_CACHE === undefined || Date.now() > DEADLINE) return null;
   CONFIG_CACHE = null;
   try {
     const c = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
@@ -3703,7 +3714,7 @@ function heightsConfig() {
     const airbag = c.airbag_tokens;
     const isInt = (n) => typeof n === 'number' && Number.isInteger(n);
     if (!isInt(warn) || !isInt(airbag)) return CONFIG_CACHE;
-    if (!(warn > 0 && warn < airbag && airbag <= MODEL_WINDOW)) return CONFIG_CACHE;
+    if (!(warn > 0 && warn < airbag && airbag <= modelWindow())) return CONFIG_CACHE;
     CONFIG_CACHE = { warn, airbag };
   } catch (_) { /* absent, unreadable or invalid: we fall back to the settings ceiling */ }
   return CONFIG_CACHE;
@@ -3726,6 +3737,32 @@ function rawConfig() {
     if (c && typeof c === 'object' && !Array.isArray(c)) RAW_CONFIG = c;
   } catch (_) { /* absent or unreadable: no keys */ }
   return RAW_CONFIG;
+}
+
+/** THE MODEL WINDOW in tokens: what 100 % means on the board and in every warning.
+ *
+ *  `model_window_tokens` in orchestrator.config.json (1.3.0). With a 200k model the
+ *  `%` used to be read over a million nobody had; now the owner sets the window and
+ *  the heights to fit inside it. Same pattern as `compactionsThreshold()`: a real
+ *  INTEGER from 10,000 to 100,000,000; missing, 0, negative, decimal, text or out
+ *  of range → the default 1,000,000 (`DEFAULT_MODEL_WINDOW`), which is the
+ *  behaviour from before the key existed.
+ *
+ *  It reads through `rawConfig()` (no disk read of its own) and is cached per
+ *  process, like `heights()`. With the budget spent `rawConfig()` caches nothing
+ *  and gives `{}`: the default is returned and NOT cached either, so a window read
+ *  later is not shadowed. `heightsConfig()` and `heights()` look at
+ *  `MODEL_WINDOW_CACHE` to know whether the window was really read. */
+const MODEL_WINDOW_MIN = 10000;
+const MODEL_WINDOW_MAX = 100000000;
+let MODEL_WINDOW_CACHE;
+function modelWindow() {
+  if (MODEL_WINDOW_CACHE !== undefined) return MODEL_WINDOW_CACHE;
+  const n = rawConfig().model_window_tokens;
+  if (RAW_CONFIG === undefined) return DEFAULT_MODEL_WINDOW;   // no budget: nothing was read, nothing is cached
+  MODEL_WINDOW_CACHE = (typeof n === 'number' && Number.isInteger(n) &&
+    n >= MODEL_WINDOW_MIN && n <= MODEL_WINDOW_MAX) ? n : DEFAULT_MODEL_WINDOW;
+  return MODEL_WINDOW_CACHE;
 }
 
 // BRAKES (the owner, 2026-09-15 21:30 and 21:40). A brake with the value `"block"`
@@ -3770,7 +3807,7 @@ function airbagFromSettings() {
   try {
     const s = JSON.parse(fs.readFileSync(settingsPath(), 'utf8'));
     const n = s && typeof s === 'object' && !Array.isArray(s) ? s.autoCompactWindow : undefined;
-    if (typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= MODEL_WINDOW) return n;
+    if (typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= modelWindow()) return n;
   } catch (_) { /* no settings, unreadable, or without the key */ }
   return null;
 }
@@ -3789,15 +3826,23 @@ function heights() {
   // warned about, which is the honest degradation. It is not cached: the deadline
   // is not recovered, but neither is it faked.
   // (Codex gpt-6-astra, 2nd round, medium.)
-  if (Date.now() > DEADLINE) return { warn: MODEL_WINDOW, airbag: MODEL_WINDOW, declared: false, source: 'no-budget' };
+  if (Date.now() > DEADLINE) return { warn: modelWindow(), airbag: modelWindow(), declared: false, source: 'no-budget' };
+  // The window first (T3, 1.3.0): heights cached against a window that was never
+  // read (budget spent in between) would stay wrong for the whole process.
+  const win = modelWindow();
+  if (MODEL_WINDOW_CACHE === undefined) return { warn: win, airbag: win, declared: false, source: 'no-budget' };
   const c = heightsConfig();
   if (c !== null) {
     HEIGHTS_CACHE = { warn: c.warn, airbag: c.airbag, declared: true, source: 'config' };
     return HEIGHTS_CACHE;
   }
+  // A null from `heightsConfig()` WITHOUT `CONFIG_CACHE` means "not read: the budget
+  // ran out", not "invalid heights": falling back to settings.json and caching that
+  // would hide a valid config for the whole process. (Codex Sol r1, T3.)
+  if (CONFIG_CACHE === undefined) return { warn: win, airbag: win, declared: false, source: 'no-budget' };
   const n = airbagFromSettings();
   HEIGHTS_CACHE = n === null
-    ? { warn: MODEL_WINDOW, airbag: MODEL_WINDOW, declared: false, source: 'none' }
+    ? { warn: win, airbag: win, declared: false, source: 'none' }
     : { warn: n, airbag: n, declared: true, source: 'settings' };
   return HEIGHTS_CACHE;
 }
@@ -3812,7 +3857,7 @@ function heights() {
  *  dispatch to full terminals — ALSO looks at the half height, not at the airbag.
  *  A terminal above the warning is about to hand off: it is no place for a new
  *  brief, even if it has not compacted yet. */
-function loadThreshold() { return Math.min(1, heights().warn / MODEL_WINDOW); }
+function loadThreshold() { return Math.min(1, heights().warn / modelWindow()); }
 
 /** Is there a DECLARED ceiling? Without one nothing is warned about, not even a
  *  session that reached exactly the million: the default 100 % is "there is no
@@ -3825,7 +3870,7 @@ function pctThreshold() { return Math.round(loadThreshold() * 100); }
  *  config (`orchestrator.config.json`, `airbag_tokens: 600000`), 60. It said "today
  *  55" and that number was no longer the one the config sets. (Remainder of T6,
  *  2026-09-21.) */
-function pctAirbag() { return Math.round(Math.min(1, heights().airbag / MODEL_WINDOW) * 100); }
+function pctAirbag() { return Math.round(Math.min(1, heights().airbag / modelWindow()) * 100); }
 /** "500k", "600k": the numbers as the owner says them. */
 function inThousands(n) { return Math.round(Number(n) / 1000) + 'k'; }
 /** Where the heights come from, to say it on the board and at startup. */
@@ -4169,9 +4214,9 @@ function callAgents(L, p, input) {
     // that already finished unblocks nothing.
     const ctx = Number(f.ctx);
     if (cap !== null && Number.isFinite(ctx) && ctx > 0 && agentAlive(f) &&
-        ctx / MODEL_WINDOW >= cap && f.warned_threshold !== true) {
+        ctx / modelWindow() >= cap && f.warned_threshold !== true) {
       const a = raiseAlert(L, p, 'terminal_load',
-        `your agent ${label} is at ${Math.round(ctx / 1000)}k (${Math.round((ctx / MODEL_WINDOW) * 100)} %): ` +
+        `your agent ${label} is at ${Math.round(ctx / 1000)}k (${Math.round((ctx / modelWindow()) * 100)} %): ` +
         'tell it to write its partial receipt now.',
         { agent: f.id, ctx }, 'agent-cap#' + f.id);
       if (a) { f.warned_threshold = true; out.push(a.text); }
@@ -4231,7 +4276,7 @@ function agentsText(cards) {
   if (!cards || !cards.length) return 'subagents: no measurable subagents (there is no `subagents/` folder for this session).\n';
   const k = (n) => (Number.isFinite(Number(n)) && Number(n) > 0 ? Math.round(Number(n) / 1000) + 'k' : '—');
   const pct = (n) => (Number.isFinite(Number(n)) && Number(n) > 0
-    ? Math.round((Number(n) / MODEL_WINDOW) * 100) + ' %' : '— %');
+    ? Math.round((Number(n) / modelWindow()) * 100) + ' %' : '— %');
   const lines = ['SUBAGENTS (REAL context, read from their transcript; what was written goes at the end):'];
   const sorted = cards.slice().sort((a, b) => (Number(b.ctx) || 0) - (Number(a.ctx) || 0));
   for (const f of sorted) {
@@ -4303,7 +4348,7 @@ function noteSession(L, input) {
   // (Codex gpt-6-astra, 1st round, HIGH.)
   //
   // A `null` rearms nothing: it could not be measured, no opinion is offered.
-  if (tokens !== null && hasDeclaredCeiling() && tokens / MODEL_WINDOW < loadThreshold()) {
+  if (tokens !== null && hasDeclaredCeiling() && tokens / modelWindow() < loadThreshold()) {
     // It is looked at BEFORE switching the mark off: `hadCrossed` is what tells
     // "this terminal dropped below the warning" apart from "this terminal never
     // went up at all".
@@ -4469,7 +4514,7 @@ function loadRows(L) {
         tokens,
         // ALWAYS against the million, which is what Claude Code shows. 403,353
         // tokens are 40 %, not 73 % of something else (the owner, 09-15).
-        pct: tokens === null ? null : tokens / MODEL_WINDOW,
+        pct: tokens === null ? null : tokens / modelWindow(),
         ago: isNaN(t) ? null : Math.max(0, Math.round((now - t) / 60000)),
         // With no readable date it is not alive either: it is not known.
         alive: !isNaN(t) && (now - t) <= SESSION_ALIVE_MS,
@@ -4492,7 +4537,7 @@ function freeTerminals(rows) {
 function loadText(L) {
   const rows = loadRows(L);
   const lines = [];
-  lines.push(`LOAD BOARD — the model window (${MODEL_WINDOW} tokens) is 100 % · ` +
+  lines.push(`LOAD BOARD — the model window (${modelWindow()} tokens) is 100 % · ` +
     `your load ceiling is at ${pctThreshold()} % (${heightsLabel()})`);
   if (!rows.length) {
     lines.push('  (no session registered in this program yet)');
@@ -4636,7 +4681,7 @@ function checkDispatchLoad(L, p, content, session, file) {
     `You are writing ${path.basename(String(file || '')) || 'a dispatch'} with "Folder: ${folder}". ` +
     `That lane is at ${pct} % of the million and your ceiling is at ${pctThreshold()} %: ` +
     `consider launching an Opus subagent yourself as lane lead instead of loading that terminal. ` +
-    `(session ${f.short}: ${f.tokens} of ${MODEL_WINDOW} tokens · terminals below ${pctThreshold()} %: ${freeTerminals(rows)}) ` +
+    `(session ${f.short}: ${f.tokens} of ${modelWindow()} tokens · terminals below ${pctThreshold()} %: ${freeTerminals(rows)}) ` +
     `The whole board: node "${__filename}" load`,
     { folder, session: f.id, pct, tokens: f.tokens, file: String(file || '') });
   return f;
@@ -6148,7 +6193,7 @@ function checkOwnLoad(L, p, input) {
   if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return null;
   if (Date.now() > DEADLINE) return null;   // with no budget we do not start reading
   if (!hasDeclaredCeiling()) return null;   // with no declared ceiling there is nothing to declare
-  const pct = v / MODEL_WINDOW;
+  const pct = v / modelWindow();
   // The rearm (dropping below the ceiling arms the warning again) is NOT here: it
   // is in `noteSession`, which runs on every event. See why there.
   if (pct < loadThreshold()) return null;
@@ -6179,7 +6224,7 @@ function checkOwnLoad(L, p, input) {
     `where you are going, what is missing, what did not work, what is verified and with what. ` +
     `When Claude Code compacts your memory, you will read it yourself and carry on in THIS terminal. ` +
     `Do not stop, do not ask to end anything. ` +
-    `(session ${label}: ${v} of ${MODEL_WINDOW} tokens)`,
+    `(session ${label}: ${v} of ${modelWindow()} tokens)`,
     { session: sid, pct: Math.round(pct * 100), tokens: v, crossing, handover: target },
     sid + '#' + birthMark + '#' + crossing);
   if (!a) return null;
@@ -9746,7 +9791,7 @@ function handleStop(L, p, input) {
       mySession.compaction_warned = true;
       const myV = mySession.context_tokens;
       const myPct = (typeof myV === 'number' && Number.isFinite(myV) && myV > 0)
-        ? `${Math.round((myV / MODEL_WINDOW) * 100)} %` : '? %';
+        ? `${Math.round((myV / modelWindow()) * 100)} %` : '? %';
       lines.push(`You just compacted (${hhmm(mySession.compacted_at)}), you are at ${myPct}, you are still here.`);
     }
   }
@@ -10657,7 +10702,7 @@ function handleSessionStart(L, p, input) {
   const s = (sid && L.sessions && hasOwn(L.sessions, sid)) ? L.sessions[sid] : null;
   const v = s && typeof s === 'object' ? s.context_tokens : null;
   const measured = (typeof v === 'number' && Number.isFinite(v) && v > 0);
-  const pct = measured ? Math.round((v / MODEL_WINDOW) * 100) : null;
+  const pct = measured ? Math.round((v / modelWindow()) * 100) : null;
   // DISK RULES (point 10): if the handover was written by command (`cp`, `copy`, a
   // heredoc), the `PostToolUse` of Write/Edit did not see it, but it is there.
   recognizeHandoverOnDisk(L, sid, s);

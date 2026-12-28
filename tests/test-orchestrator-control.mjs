@@ -1945,13 +1945,106 @@ const m9 = path.join(root, 'm9.js');
 // The WARNING threshold (the half-height mark) set to an impossible value: it keeps
 // measuring the same, but nobody ever crosses. (This used to patch `THRESHOLD_CACHE`;
 // since the two heights the threshold comes out of `heights()`.)
-const thresholdPatch = 'function loadThreshold() { return Math.min(1, heights().warn / MODEL_WINDOW); }';
+const thresholdPatch = 'function loadThreshold() { return Math.min(1, heights().warn / modelWindow()); }';
 assert('preparation of mutant 9: the threshold to break exists exactly like that in the source',
   source.includes(thresholdPatch));
 fs.writeFileSync(m9, source.replace(thresholdPatch, 'function loadThreshold() { return 9.99; }'));
 const mut9 = measureLoad(m9);
 assert('the mutant with an impossible ceiling STOPS warning (but keeps measuring)',
   mut9.ran && mut9.tokens === TOK_FULL && mut9.alerts === 0, JSON.stringify(mut9));
+
+// (g-bis) T3 (1.3.0): THE MODEL WINDOW IS READ, not hard-wired. `model_window_tokens`
+// in orchestrator.config.json is what 100 % means. With a 200k model and the heights
+// set to fit (100k/120k), a terminal at 110,000 tokens is at 55 %, not at 11 % of a
+// million nobody has: the half-height warning fires and the board says 55 %.
+const winConfig = (name, obj) => {
+  const p = path.join(root, `orchestrator.config.window-${name}.json`);
+  fs.writeFileSync(p, JSON.stringify(obj));
+  return p;
+};
+const WIN_HEIGHTS = { warn_tokens: 100000, airbag_tokens: 120000 };
+const WIN_200K = winConfig('200k', { model_window_tokens: 200000, ...WIN_HEIGHTS });
+// A settings.json whose airbag FITS in 200k: the ceiling the hook falls back to when
+// the config's heights do not fit inside the window.
+const winSettings = path.join(root, 'conf-window');
+fs.mkdirSync(winSettings, { recursive: true });
+fs.writeFileSync(path.join(winSettings, 'settings.json'), JSON.stringify({ autoCompactWindow: 150000 }));
+const trWin110 = transcript('win-110k', { input_tokens: 110000 });
+const boardWith = (bin, cfg, conf = winSettings) => spawnSync('node', [bin, 'load'], {
+  cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 30000,
+  env: { ...process.env, ...ENV_WINDOW, ORCH_CONFIG: cfg, CLAUDE_CONFIG_DIR: conf },
+});
+const measureWindow = (bin, cfg, conf = winSettings) => {
+  hardClearState(repo);
+  const env = { ORCH_CONFIG: cfg, CLAUDE_CONFIG_DIR: conf };
+  const r0 = fireLoad({
+    hook_event_name: 'PreToolUse', tool_name: 'Skill', cwd: repo, session_id: 'du1a-owner-load',
+    tool_input: { skill: 'orq' },
+  }, bin, env);
+  const r1 = fireLoad({ hook_event_name: 'Stop', cwd: fullDir, session_id: 'wn3t-window-200k', transcript_path: trWin110 }, bin, env);
+  const b = boardWith(bin, cfg, conf);
+  const out = b.stdout || '';
+  return {
+    own: (r1.stdout.match(/Your terminal is at \d+ %/) || [null])[0],
+    header: out.split('\n')[0],
+    row: rowOf(out, 'wn3t-window-200k'),
+    ran: [r0, r1, { code: b.status, stderr: b.stderr }].every((r) => r.code === 0 &&
+      !/exception|Error|Cannot |is not a function|is not defined/i.test(r.stderr || '')),
+  };
+};
+const win200 = measureWindow(HOOK, WIN_200K);
+assert('(g-bis) T3: with `model_window_tokens` 200000 and heights 100k/120k, 110,000 tokens WARN at half height, at 55 %',
+  win200.ran && win200.own === 'Your terminal is at 55 %', JSON.stringify(win200));
+assert('  ...and the board reads 55 % over a 200000-token window (not 11 % over the million)',
+  /\b110000\s+55%/.test(win200.row) && /the model window \(200000 tokens\) is 100 %/.test(win200.header) &&
+  /your load ceiling is at 50 % \(two heights: warning 100k \(50 %\) - airbag 120k \(60 %\)\)/.test(win200.header),
+  JSON.stringify(win200));
+
+// Heights ABOVE the window (airbag 600k > 200k) are not a calibration: they are
+// ignored and the hook falls back to the settings.json ceiling, as it always did.
+const winOver = measureWindow(HOOK, winConfig('over', { model_window_tokens: 200000, warn_tokens: 500000, airbag_tokens: 600000 }));
+assert('  ...with heights ABOVE the window it falls back to the settings.json ceiling (150000 = 75 % of 200k), and 55 % does not warn',
+  winOver.ran && winOver.own === null && /the model window \(200000 tokens\) is 100 %/.test(winOver.header) &&
+  /your load ceiling is at 75 % \(autoCompactWindow 150000\)/.test(winOver.header) && /\b110000\s+55%/.test(winOver.row),
+  JSON.stringify(winOver));
+// ...and a settings.json airbag that does not fit in the window is not declared either
+const winOverBig = boardWith(HOOK, winConfig('over-big', { model_window_tokens: 200000, warn_tokens: 500000, airbag_tokens: 600000 }), loadConf);
+assert('  ...and if settings.json\'s airbag (550000) does not fit in the 200k window either, there is no declared ceiling',
+  winOverBig.status === 0 && /no declared ceiling/.test((winOverBig.stdout || '').split('\n')[0]),
+  (winOverBig.stdout || '').slice(0, 300));
+
+// Invalid values of the key: the window is the default 1,000,000 (and 110,000 is 11 %).
+// The ledger of the 200k run is reused: the % is computed when the board is drawn.
+measureWindow(HOOK, WIN_200K);
+for (const [label, v] of [['text "200000"', '200000'], ['0', 0], ['5000 (below 10,000)', 5000],
+  ['2e8 (above 100,000,000)', 2e8], ['1.5 (decimal)', 1.5], ['200000.5 (decimal inside the range)', 200000.5],
+  ['-200000 (negative)', -200000], ['missing (JSON.stringify drops an undefined key)', undefined]]) {
+  const b = boardWith(HOOK, winConfig('bad-' + String(v), { model_window_tokens: v, ...WIN_HEIGHTS }));
+  const out = b.stdout || '';
+  assert(`  ...an invalid \`model_window_tokens\` (${label}) gives the default window: 1000000 tokens, 110,000 = 11 %`,
+    b.status === 0 && /the model window \(1000000 tokens\) is 100 %/.test(out.split('\n')[0]) &&
+    /\b110000\s+11%/.test(rowOf(out, 'wn3t-window-200k')), out.slice(0, 300));
+}
+// ...and the two edges of the range ARE accepted (a legitimate value is not rejected)
+for (const v of [10000, 100000000]) {
+  const b = boardWith(HOOK, winConfig('edge-' + v, { model_window_tokens: v, ...WIN_HEIGHTS }));
+  assert(`  ...the edge ${v} IS accepted as the window`,
+    b.status === 0 && new RegExp(`the model window \\(${v} tokens\\) is 100 %`).test((b.stdout || '').split('\n')[0]),
+    (b.stdout || '').slice(0, 300));
+}
+
+// MUTANT: a `modelWindow()` that ignores the key (always the million) brings back the
+// 11 %: the 55 % assertion above goes RED.
+const mWin = path.join(root, 'm-window.js');
+// (It reads another key, so it still caches a window: the default, every time.)
+const windowPatch = '  const n = rawConfig().model_window_tokens;\n';
+assert('preparation of mutant m-window: the read of `model_window_tokens` exists exactly like that in the source',
+  source.includes(windowPatch));
+fs.writeFileSync(mWin, source.replace(windowPatch, '  const n = rawConfig().model_window_tokens_ignored;\n'));
+const mutWin = measureWindow(mWin, WIN_200K);
+assert('the mutant whose `modelWindow()` ignores the key reads 11 % again: the 55 % assertion is RED (but it keeps measuring)',
+  mutWin.ran && !/\b110000\s+55%/.test(mutWin.row) && /\b110000\s+11%/.test(mutWin.row) &&
+  mutWin.own === 'Your terminal is at 11 %', JSON.stringify(mutWin));
 
 const m10 = path.join(root, 'm10.js');
 fs.writeFileSync(m10, source.replace('checkDispatchLoad(L, p, content, input.session_id, f);', '/* mutated */'));

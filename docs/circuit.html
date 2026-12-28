@@ -506,7 +506,7 @@ footer{
   <thead><tr><th>What happens on its own</th><th>The exact detail</th><th>Where it lives</th></tr></thead>
   <tbody>
     <tr><td>Memory halfway full</td><td>At <strong>500,000</strong> tokens it warns that same terminal: "write your note now"</td><td><code>orchestrator.config.json</code> (<code>warn_tokens</code>); gate <code>own_load</code></td></tr>
-    <tr><td>Memory almost full</td><td>At <strong>600,000</strong> it compacts itself. The whole window is <strong>1,000,000</strong>, i.e. 100%</td><td><code>orchestrator.config.json</code> (<code>airbag_tokens</code>); <code>autoCompactWindow</code> in <code>settings.json</code></td></tr>
+    <tr><td>Memory almost full</td><td>At <strong>600,000</strong> it compacts itself. The whole window is <strong>1,000,000</strong> (<code>model_window_tokens</code>), i.e. 100%</td><td><code>orchestrator.config.json</code> (<code>airbag_tokens</code>); <code>autoCompactWindow</code> in <code>settings.json</code></td></tr>
     <tr><td>Stays the same terminal</td><td>When it comes back from compacting, the first thing it gets is its own note. <strong>Nobody closes or relaunches terminals</strong></td><td><code>.orchestrator/handovers/</code> at the repo root; gate <code>lane_handoff</code></td></tr>
     <tr><td>On the third time</td><td>A new, complete brief, to that same terminal</td><td><code>orchestrator.config.json</code> (<code>compactions_per_brief</code>)</td></tr>
     <tr><td>When it finishes, cleans up its own mess</td><td>The receipt has to say "Temporaries deleted: yes" with the list. A "no" gets sent back</td><td><code>references/receipt-template.md</code></td></tr>
