@@ -1477,7 +1477,7 @@ console.log('\nI-bis. THE SKILL IS CALLED `orq` (T10, 2026-09-21)');
 //     rewritten;
 //   · the sentence that RESERVES Astra on purpose — «Astra (`gpt-6-astra`) is kept for
 //     advice and for comparing proposals» (control-phase-1-and-2.md), which on top of that
-//     shares the SAME line with the good `--model gpt-5.6-sol`.
+//     shares the SAME line with the good `--model gpt-6-sol`.
 // That is why the bare name is NOT searched for (it would go red the day Codex finds
 // something with Astra again, which is a legitimate finding and not a mistake). What is
 // searched for is Astra APPEARING AS THE VALUE OF A MODEL FLAG, which is exactly «go and

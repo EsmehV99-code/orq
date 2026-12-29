@@ -2,6 +2,15 @@
 
 What you will notice in each release, in plain words, written for the person who uses the skill.
 
+## 1.3.1 — 2026-12-28 — `review` asks Codex for a model it accepts
+
+**What you have to do:** update. As a plugin, two commands and in this order: `claude plugin marketplace update orq`, then `claude plugin update orq@orq`. By hand, `git pull` and `/orq-install`. Then look at the briefs you had already written: where one says `review --model gpt-5.6-sol`, change it to `--model gpt-6-sol`, or delete the option and the default is used.
+
+### Fixed
+
+- **`review` asked for a model Codex no longer accepts with a ChatGPT account.** The default was `gpt-5.6-sol`, and Codex now answers that it is "not supported when using Codex with a ChatGPT account", so the round did not run. The default is now `gpt-6-sol`. If you use Codex with another kind of account, set the model you want in `ORQ_REVIEW_MODEL`.
+- **In a very big repo, `review` could leave git locked.** It runs `git diff HEAD` before and after the round, and that locks the index to save the new dates; cut at 3 seconds, it left `index.lock` behind and your next `git add` failed with "Unable to create index.lock: File exists" until somebody deleted that file by hand. It no longer takes that lock. 1.3.0 had fixed the same thing in the hook, but not here.
+
 ## 1.3.0 — 2026-12-28 — the proof of a receipt is run by the machine
 
 **What you have to do:** update. As a plugin, two commands and in this order: `claude plugin marketplace update orq`, then `claude plugin update orq@orq`. By hand, `git pull` and `/orq-install`. From now on every new brief carries one more line: the order to run its gate with `prove.js` (it is in `references/brief-template.md`), or `prove — does not apply: <reason>`. Briefs already handed out keep working: they only get a warning.

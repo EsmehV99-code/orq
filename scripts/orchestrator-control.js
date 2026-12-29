@@ -238,7 +238,7 @@ const CONFIG_PATH = process.env.ORCH_CONFIG || path.join(SKILL_ROOT, CONFIG_NAME
 // The model code is REVIEWED with. Sol, not Astra (the owner, 2026-09-16: Astra "eats
 // a lot of tokens" and is reserved for asking advice and comparing proposals
 // before implementing). The exact name comes from `~/.codex/config.toml`.
-const REVIEW_MODEL = (process.env.ORQ_REVIEW_MODEL || '').trim() || 'gpt-5.6-sol';
+const REVIEW_MODEL = (process.env.ORQ_REVIEW_MODEL || '').trim() || 'gpt-6-sol';
 const ORCH_FOLDER = '.orchestrator';
 const HANDOVERS_FOLDER = path.join(ORCH_FOLDER, 'handovers');
 // The folder from before, only still used to MIGRATE once and delete it.
@@ -14920,7 +14920,7 @@ function cliMode(argv) {
   }
 
   // `review` — THE CODEX ROUND, FROM THE SKILL (point 7).
-  //   review [--model gpt-5.6-sol] [--scope <path>] [--out <file>]
+  //   review [--model gpt-6-sol] [--scope <path>] [--out <file>]
   //          [--lane T<n>] [--full] [--risks "<text>"] [--brief <path>]
   //          [--commit <sha>]
   // It assembles the whole invocation (stdin closed, `-C` the repo root, output
@@ -15094,7 +15094,10 @@ function cliMode(argv) {
     // `git diff <sha>~1 <sha>`. That diff is the fingerprint, and it does not move —
     // which is what makes the measurement of the prompt repeatable.
     const diffBaseCmd = fixedCommit ? ['diff', fixedCommit + '~1', fixedCommit] : ['diff', 'HEAD'];
-    const diffBefore = git(diffBaseCmd, root, { noBudget: true });
+    // Without `autoRefreshIndex=false`, `git diff` locks the index to save the new dates. The text is the same, except
+    // with a program in `diff.external`: that one would also get the files whose date is the only thing that changed.
+    const readDiff = () => git(['-c', 'diff.autoRefreshIndex=false', ...diffBaseCmd], root, { noBudget: true });
+    const diffBefore = readDiff();
     if (diffBefore === null) {
       process.stdout.write(`I could not read \`git ${diffBaseCmd.join(' ')}\`: with no diff there is no review to record.` +
         (fixedCommit ? ` Does the commit \`${fixedCommit}\` exist in this repo (and does it have a parent)?` : '') + '\n');
@@ -15414,7 +15417,7 @@ function cliMode(argv) {
     // there, and what came after it — which says exactly the opposite — was not
     // looked at. (Codex gpt-6-astra, round 3.)
     const noFindings = /^VERDICT:\s*NO OPEN FINDINGS[.\s]*$/i.test(last);
-    const diffAfter = git(diffBaseCmd, root, { noBudget: true });
+    const diffAfter = readDiff();
     const freshAfter = untrackedSnapshot();
     const sameDiff = diffAfter !== null && freshAfter !== null &&
       fingerprint(snapshot(diffAfter, freshAfter)) === fingerprintBefore;

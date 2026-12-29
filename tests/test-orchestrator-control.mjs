@@ -4901,7 +4901,7 @@ assert('  ...and it records NOTHING as approved',
   const f2a = rowRev('T90-clean');
   assert('  ...and the ledger row carries exactly what was asked for',
     !!f2a && f2a.finished === true && f2a.has_findings === false && f2a.approved === true &&
-    f2a.model_seen === 'gpt-5.6-sol', JSON.stringify(f2a));
+    f2a.model_seen === 'gpt-6-sol', JSON.stringify(f2a));
 
   // The (2a) above ALREADY tests the real case: the stub prints its header on
   // STDERR, which is where the real Codex prints it (measured on 09-16 with
@@ -4912,10 +4912,10 @@ assert('  ...and it records NOTHING as approved',
   const rev2aOut = cliRev(['review', '--lane', 'T90-model-stdout'],
     { ORCH_CODEX_CMD: STUB_CMD31, STUB_VERDICT: 'VERDICT: NO OPEN FINDINGS', STUB_MODEL_STDOUT: '1' });
   assert('  ...and the `model:` header is read through EITHER of the two channels',
-    /model Codex said: gpt-5\.6-sol/.test(rev2aOut.stdout || ''), (rev2aOut.stdout || '').slice(0, 500));
+    /model Codex said: gpt-6-sol/.test(rev2aOut.stdout || ''), (rev2aOut.stdout || '').slice(0, 500));
   const f2aOut = rowRev('T90-model-stdout');
   assert('  ...and that is how it ends up in the ledger',
-    !!f2aOut && f2aOut.model_seen === 'gpt-5.6-sol', JSON.stringify(f2aOut));
+    !!f2aOut && f2aOut.model_seen === 'gpt-6-sol', JSON.stringify(f2aOut));
 }
 
 // ---- 2b. POSITIVE CONTROL of the diff hash: the stub TOUCHES the repo before
@@ -6858,7 +6858,7 @@ console.log('\n46. explicit `review --model <x>` — positive control of point D
 {
   const r46 = cliRev(['review', '--lane', 'T90-explicit-model', '--model', 'gpt-9-other'],
     { ORCH_CODEX_CMD: STUB_CMD31, STUB_VERDICT: 'COULD NOT CHECK: nothing\nVERDICT: NO OPEN FINDINGS' });
-  assert('with an explicit `--model <x>`, `codex -m <x>` is launched (not the default gpt-5.6-sol)',
+  assert('with an explicit `--model <x>`, `codex -m <x>` is launched (not the default gpt-6-sol)',
     r46.status === 0 && /APPROVED: yes/.test(r46.stdout), r46.stdout.slice(0, 400));
   const f46 = rowRev('T90-explicit-model');
   assert('  ...and that is how it ends up in the ledger: model requested AND model seen are the explicit one, and "model_correct"',
@@ -19174,6 +19174,16 @@ console.log('\nT66. THE PROGRAM\'S GIT DOES NOT LOCK THE INDEX');
   const control66 = newDate();
   execFileSync('git', ['status', '--short'], { cwd: r66, windowsHide: true, stdio: 'ignore', env: env66 });
   assert('T66 (b) CONTROL: a `git status` by hand does rewrite it — (a) can fail', index66() !== control66);
+  // `review` looks at `git diff HEAD` before and after the round (raised by Codex on 2026-12-28). Here, with the toy Codex.
+  // Both traces are looked at: with git cut halfway, the index stays the same and `index.lock` is left behind.
+  const touched66 = (before) => [index66() !== before && 'index REWRITTEN', fs.existsSync(path.join(r66, '.git', 'index.lock')) && 'index.lock LEFT BEHIND'].filter(Boolean).join(', ');
+  const codex66 = fileURLToPath(new URL('./fixtures/stub-codex.js', import.meta.url)).replace(/\\/g, '/');
+  fs.writeFileSync(path.join(r66, 'b.txt'), 'to be reviewed\n');
+  const beforeRev66 = newDate();
+  const rev66 = spawnSync('node', [HOOK, 'review', '--lane', 'T66', '--out', path.join(root, 'review-t66.md')],
+    { cwd: r66, encoding: 'utf8', windowsHide: true, timeout: 60000, env: { ...env66, ORCH_CODEX_CMD: `node "${codex66}"` } });
+  assert('T66 (c) `review` finishes its round, and the index is left as it was and without `index.lock`',
+    /finished: yes/.test(rev66.stdout) && !touched66(beforeRev66), `exit ${rev66.status}, ${touched66(beforeRev66)} ${rev66.stdout}${rev66.stderr}`);
 }
 // ===== T66-END =====
 
