@@ -2,7 +2,8 @@
 
 > **When to open this reference:** **before dispatching anything**, once per program. If you already
 > went through it and have the answers written down, do not come back — what comes out of here already
-> lives inside every brief.
+> lives inside every brief. The exception is "Writing an issue", at the end: that one is opened every time you
+> write one.
 >
 > *Text moved verbatim from `SKILL.md` on 2026-09-15, when the skill was split into two floors. Nothing
 > was rewritten or summarized: the owner's rules keep their dates and their quotes.*
@@ -30,7 +31,9 @@ briefs:
 ### 1.2 How THIS project really verifies
 - The exact test, lint, and type-check command, **per package**.
 - Is there a verification recipe against real resources (a disposable database, a running
-  environment)? **That is real verification; a mock or a typecheck is not.**
+  environment)? **That is real verification; a mock or a typecheck is not.** Every lane that touches an
+  endpoint, a worker, a migration or a service with a database gets it in its brief; if there is none,
+  write that down too.
 - **Known traps in the environment**: processes that die silently, resources that cannot be shared,
   commands that fail quietly on this operating system.
 
@@ -168,3 +171,13 @@ Three warnings that cost dearly if forgotten:
   neither counts as anybody's `spec`.
 - **A historical ADR is not rewritten.** If the UI changes, the current spec is another file, or a new
   ADR is written that makes clear it replaces the previous one.
+
+### Writing an issue
+Before opening one (the owner asks for it, or a receipt brings something under "Found, belongs to
+ANOTHER lane"), look at whether you have a skill for writing issues: if you do, open it and follow it.
+With or without it, an issue carries:
+- Facts apart from assumptions, with `path:line` of the code that really runs.
+- A search for duplicates done BEFORE opening it, and one issue per independent change.
+- The product decisions nobody has made, written as open and never invented.
+- The minimum tests that would prove it fixed.
+Once published, read it again on the page.

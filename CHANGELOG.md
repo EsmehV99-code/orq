@@ -2,6 +2,40 @@
 
 What you will notice in each release, in plain words, written for the person who uses the skill.
 
+## 1.5.0 — 2026-12-29 — comments get read before the merge, and fewer warnings for nothing
+
+**What you have to do:** update. As a plugin, two commands and in this order: `claude plugin marketplace update orq`, then `claude plugin update orq@orq`. By hand, `git pull` and `/orq-install`. Nothing changes in how you write briefs or receipts.
+
+### New
+
+- **Before a `gh pr merge`, the comments nobody has read are shown.** The first time, the command is stopped and the AI gets them: who, when and what they say. If one asks to wait, it does not merge and tells you; if not, it runs the same command again and it goes through. A comment that arrives or is edited later stops it again. Bots do not stop it, unless they ask for changes. On your screen there is one single line. It needs `gh`; without it, it stops once, says why, and then lets it through. What it does not see (the button on the web, `gh api …/merge`) is in `references/control-phase-1-and-2.md`.
+- **A `review` in which Codex opened nothing no longer counts.** If every command it tried was refused, it says "Codex DID NOT REVIEW", does not approve, even if its last line says "NO OPEN FINDINGS", and does not spend the round. On Windows, the prompt now always tells Codex to use `cmd.exe` if its PowerShell fails.
+- **Typing `/orq` outside a repository says that nothing is being watched.** It used to keep quiet.
+
+### Fixed
+
+- **"has findings: YES" with a verdict that gave no opinion.** `VERDICT: NOT ISSUED` now comes out as UNKNOWN.
+- **Writing a brief warned about any dirty tree.** It now warns only if what is uncommitted is on that brief's own list, and names the files.
+- **"PRs: I COULD NOT CHECK THEM" blamed three things at once.** It now says which one it was: there is no `gh`, it took too long, or the error it answered with.
+- **Whoever took over the command was told about old merges.** They start with a clean list of PRs, and what the pulse says in their terminal is not repeated afterwards.
+- **The search for orphan hook processes could never finish on a loaded Windows machine.** It has 30 seconds instead of 3, and if it still fails it says so once, not every 5 minutes.
+- **A terminal that already handed over the command** no longer shows up as a full terminal.
+- **"State claim with NO receipt"** no longer fires on "workspace" nor on an unticked box (`- [ ] …`).
+
+## 1.4.0 — 2026-12-29 — what you see before the merge leaves a trace
+
+**What you have to do:** update. As a plugin, two commands and in this order: `claude plugin marketplace update orq`, then `claude plugin update orq@orq`. By hand, `git pull` and `/orq-install`. From now on every new brief says the case of its F3 rule: `Case: visible`, `Case: functionality` or `Case: nothing visible`. If it is missing, `validate --brief` tells you what to write. Briefs already handed out keep working: their receipts are asked for nothing new.
+
+### New
+
+- **A lane can no longer deliver without saying what you were shown.** `validate` only looked at whether rule F3 (the owner sees it before the merge) was written in the brief. Now the brief picks one of the three cases, and a READY receipt carries the proof of that one: the path of the before/after, which has to exist on disk; the tab left open on your screen and the clicks that lead to it; or what changes underneath. If the line is missing, is another case's or still has the template's gap, `validate --receipt` rejects it and gives the exact form. It looks at whether the proof is there, not at what it shows: you open that.
+- **The brief template asks for a real database.** A lane that touches an endpoint, a worker, a migration or a service with a database runs its integration suite against a real, disposable one before saying READY, and its receipt says which. It is written in the template; `validate` does not check it.
+- **A short guide for writing an issue,** at the end of `references/recon.md`: facts apart from assumptions, duplicates looked for first, open decisions left open, and the minimum tests.
+
+### Fixed
+
+- **`validate --brief` could seem hung** if a line of F1, F2 or F3 carried a very long run of spaces: with 200,000 in a row it took more than 40 seconds. It now answers at once.
+
 ## 1.3.1 — 2026-12-28 — `review` asks Codex for a model it accepts
 
 **What you have to do:** update. As a plugin, two commands and in this order: `claude plugin marketplace update orq`, then `claude plugin update orq@orq`. By hand, `git pull` and `/orq-install`. Then look at the briefs you had already written: where one says `review --model gpt-5.6-sol`, change it to `--model gpt-6-sol`, or delete the option and the default is used.

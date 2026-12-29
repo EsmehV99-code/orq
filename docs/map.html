@@ -523,14 +523,14 @@ var VISTAS = {
         { tag: 'UserPromptSubmit', txt: 'notes the owner\'s permits' }
       ] },
       { rotulo: '↓ what it does with that', tipo: 'rejilla', cajas: [
-        { tag: '23 gates', txt: 'warn whoever it concerns' },
+        { tag: '24 gates', txt: 'warn whoever it concerns' },
         { tag: 'pulse', txt: 'every 5 min: PRs, waits, orphans' },
         { tag: '.orchestrator/handovers/', txt: 'handovers when compacting' }
       ] }
     ],
     nota: [
       'Plugs: <code>~/.claude/settings.json</code> (read-only) — PreToolUse <code>Skill|Agent|Task|TaskCreate|TaskUpdate</code>, <code>Write|Edit</code>, <code>Bash|PowerShell</code>; PostToolUse <code>Bash|PowerShell</code>, <code>Write|Edit</code>, <code>Agent|Task</code>, <code>Read|Grep|Glob</code>; SessionStart with matcher <code>compact</code>.',
-      'Gates (<code>references/control-phase-1-and-2.md</code>): <code>third_round</code> · <code>delivery_published</code> · <code>task_identity</code> · <code>receipt_missing</code> · <code>zero_unchecked</code> · <code>person_identity</code> · <code>overlap_stale</code> · <code>wait_expired</code> · <code>pr_state</code> · <code>orchestrator_builds</code> · <code>spec_stale</code> · <code>terminal_load</code> · <code>own_load</code> · <code>lane_handoff</code> · <code>silent_stop</code> · <code>unaccredited_delegation</code> · <code>repeated_red</code> · <code>git_permit</code> · <code>rule_without_doc</code> · <code>own_reading</code> · <code>shared_stash</code> · <code>global_resource</code> · <code>v_without_tool</code>.',
+      'Gates (<code>references/control-phase-1-and-2.md</code>): <code>third_round</code> · <code>delivery_published</code> · <code>task_identity</code> · <code>receipt_missing</code> · <code>zero_unchecked</code> · <code>person_identity</code> · <code>overlap_stale</code> · <code>wait_expired</code> · <code>pr_state</code> · <code>orchestrator_builds</code> · <code>spec_stale</code> · <code>terminal_load</code> · <code>own_load</code> · <code>lane_handoff</code> · <code>silent_stop</code> · <code>unaccredited_delegation</code> · <code>repeated_red</code> · <code>git_permit</code> · <code>rule_without_doc</code> · <code>own_reading</code> · <code>shared_stash</code> · <code>global_resource</code> · <code>v_without_tool</code> · <code>unread_comments</code>.',
       'The <code>pulse</code> is called by the Monitor every 5 minutes: merged or closed PRs, expired waits and orphan processes. It stays quiet if there is nothing.'
     ]
   },

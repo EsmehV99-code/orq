@@ -78,18 +78,20 @@ terminal. No handover overrides that instruction.
 <the ones from STEP 1.6 (`references/recon.md`), or the file where they live>
 If you need a decision that is not there: **stop and ask.**
 
-**Owner's fixed rules: they go in EVERY brief.** Copy this block as is. The one that really does not apply to this lane (e.g. F1 in an investigation with no code) is not deleted: it is replaced by a line `F<n> — does not apply: <reason>`. `validate --brief` demands the three by their mark (`F1 ·`, `F2 ·`, `F3 ·`) or that declaration, and rejects the brief if any is missing.
+**Owner's fixed rules: they go in EVERY brief.** Copy this block as is. The one that really does not apply to this lane (e.g. F1 in an investigation with no code) is not deleted: it is replaced by a line `F<n> — does not apply: <reason>`. `validate --brief` demands the three by their mark (`F1 ·`, `F2 ·`, `F3 ·`) or that declaration, and rejects the brief if any is missing. The only thing you fill in is the case of F3: replace its `<…>` gap with ONE of the three; the receipt will have to carry the proof of that one.
 - **F1 · Reproduce before fixing.** Before touching code, write a test that FAILS today on `origin/main` (<SHA>) for the
   reason of the issue. **If it does not fail, STOPPED** with the test: ghosts are not fixed.
 - **F2 · Test data ONLY through the screens**, as the user would do it (<the click path in this app>). Never via API or SQL: it fabricates
   situations the app does not produce. If something cannot be reproduced through the screen, ONE single row, only if it is a state the app reaches by itself over time, and
   declared in the receipt. What the database protects on purpose (a trigger) is never bypassed.
-- **F3 · What the owner sees before the merge.**
+- **F3 · What the owner sees before the merge.** Case: <visible | functionality | nothing visible>
   - If the change is VISIBLE (text, button, design, warning) → a before/after picture shown to the owner BEFORE building, with the
-    change marked on it.
+    change marked on it. In the receipt: "F3 · visible — before/after: `<path>`".
   - If it is FUNCTIONALITY → no before/after, but when you finish you leave the fix WORKING and open on the owner's screen (exact
     tab, click path with the names as the app shows them), so they try it before the merge.
+    In the receipt: "F3 · functionality — open on the owner's screen: <tab> · clicks: <A → B>".
   - If there is nothing visible (performance, database) → one line in the receipt saying what changes underneath.
+    In the receipt: "F3 · nothing visible — changes underneath: <what>".
 
 **The additive rule:** by default you add, you do not subtract. Deleting or rewriting existing code
 requires this brief to say so explicitly; if it does not, it is a deviation to declare in the
@@ -193,7 +195,9 @@ working on the same thing.)*
 <literal test / linter / type commands, per package>
 <recipe against real resources, with YOUR port and YOUR name already substituted>
 ```
-**A mock or the type checker are NOT verification.**
+**A mock or the type checker are NOT verification.** If your lane touches something with a database behind it (an
+endpoint, a worker, a migration, a service), before saying READY you run the integration suite against a REAL,
+disposable database with the migrations applied. In the receipt: the command, against which database, and the numbers.
 **If the repo has migrations**, you verify the `down` of each new migration BEFORE the first push, and
 after fixing a test or a migration you repeat the affected suites, not only the one that failed.
 **Tests that IMITATE what you touch also get run** *(owner's rule, 2026-10-09, after the red on

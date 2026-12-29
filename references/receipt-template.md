@@ -30,6 +30,13 @@ command/test that proves it and the numbers seen. **No named proof = the item wa
 
 - <item verbatim> — proof: `<command>` → <numbers seen> [V]
 - <item verbatim> — NOT MET: <why>
+- F3 · visible — before/after: `<path>`
+- F3 · functionality — open on the owner's screen: <tab> · clicks: <A → B>
+- F3 · nothing visible — changes underneath: <what>
+
+**The F3 line (`validate` reads it):** of those three, leave ONLY the one for the `Case:` your brief picks in F3, and
+fill it in. The before/after has to exist on disk (absolute path, or from your folder). If your brief carries no case,
+or says "F3 — does not apply", delete all three.
 
 **The marker rule (`validate` reads it, not a person):** the proof has to START with a command in
 backticks; up to 40 characters of prose before the first backtick are tolerated, nothing more.
@@ -115,13 +122,16 @@ node ~/.claude/skills/orq/scripts/orchestrator-control.js validate \
 
 6. If the brief orders the gate to be run with `prove.js`: there is a trace, it is from the lane's folder, it exited with 0
    and the code handed over is the one that was proved. The `PROOF:` line says which command ran and where its output is.
+7. If the brief picks the case of F3: a receipt that delivers carries the line of THAT case, filled in, and the
+   before/after it names exists.
 
 Then human:
 
-7. Open the evidence — the receipt is [D] until you do. The gate's output is at the path of `PROOF:`.
-8. Sample the claims per SKILL.md's law 2 (LIGHT toll: 2 at random; FULL toll: all of them).
-9. Judge each deviation: acceptable, or redo.
-10. Route the open questions; nothing in them is decided by silence.
+8. Open the evidence — the receipt is [D] until you do. The gate's output is at the path of `PROOF:`, and the
+   before/after, at the one in the F3 line.
+9. Sample the claims per SKILL.md's law 2 (LIGHT toll: 2 at random; FULL toll: all of them).
+10. Judge each deviation: acceptable, or redo.
+11. Route the open questions; nothing in them is decided by silence.
 
 > **Adaptation made when porting this piece (issue #1, 2026-09-08):** the origin (a collaborator's branch, in the source repo)
 > also checked that every file in FILES CHANGED belonged to the lane's exclusive list, against a

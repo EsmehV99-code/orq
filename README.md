@@ -155,7 +155,7 @@ from its code. Without a subcommand, the script is the hook.
 | Subcommand | What it does | Who uses it | Example |
 |---|---|---|---|
 | `start` | starts the orchestration (the hook does it by itself when `/orq` loads; by hand if "Orchestration RUNNING" did not appear) | orchestrator | `node ~/.claude/skills/orq/scripts/orchestrator-control.js start` |
-| `pulse` | the look every 5 min: PRs, expired waits, third round without a decision, stale overlap, orphan hook processes; silent if nothing is new | orchestrator (its `Monitor`) | `node ~/.claude/skills/orq/scripts/orchestrator-control.js pulse --program <id>` |
+| `pulse` | the look every 5 min: PRs, expired waits, third round without a decision, stale overlap, orphan hook processes; silent if nothing is new, and if it could not look at something it says why, once | orchestrator (its `Monitor`) | `node ~/.claude/skills/orq/scripts/orchestrator-control.js pulse --program <id>` |
 | `status` | shows the state: program, lanes, waits, permits | orchestrator, the owner | `node ~/.claude/skills/orq/scripts/orchestrator-control.js status` |
 | `load` | only the load board: how much context each terminal has left | orchestrator | `node ~/.claude/skills/orq/scripts/orchestrator-control.js load` |
 | `handoff` | prints the handoff sheet by hand (after a compaction that did not bring it) | orchestrator | `node ~/.claude/skills/orq/scripts/orchestrator-control.js handoff` |
@@ -189,7 +189,7 @@ Run any subcommand without arguments to see its own `usage:` text; the lines abo
 | `commit` | `git commit`: checks the git permit (gate `git_permit`) | hook only |
 | `push` | `git push`: the same, and warns if it goes to `main`, `master` or `develop` | hook only |
 | `create` | `gh pr create`: the same as `commit` | hook only |
-| `merge` | `git merge` / `gh pr merge`: requires the merge permit; from a lane it always warns | hook only |
+| `merge` | `git merge` / `gh pr merge`: requires the merge permit; from a lane it always warns. Before a `gh pr merge` it shows the PR's unread comments and brakes once (rule `unread_comments`) | hook only |
 | `grep` | `git grep`: counts it as a search, for the `zero_unchecked` gate | hook only |
 | `log` | `git log --grep`: the same as `grep` | hook only |
 
@@ -207,7 +207,7 @@ them, and it only looks at whether they are in the PATH, not at whether they are
 |---|---|---|
 | `node` | runs the 12 hooks and every subcommand | nothing works: no hook runs |
 | `git` | branches, dirty trees, overlap, specs, and the proofs of `prove.js` | it starts, but it cannot measure any of that |
-| `gh` (optional) | the pulse looks at the pull requests with it | "PRs: I COULD NOT CHECK THEM": merges go blind |
+| `gh` (optional) | the pulse looks at the pull requests with it | "PRs: I COULD NOT CHECK THEM", with the cause (there is no `gh`, it did not answer or it gave an error): merges go blind |
 | `codex` (optional) | `review`, the review by another model | `review` says so and launches nothing: there is no review |
 
 **As a plugin (recommended):** inside Claude Code, `/plugin install orq --marketplace EsmehV99-code/orq` (or from the
