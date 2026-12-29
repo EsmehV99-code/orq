@@ -12181,6 +12181,31 @@ function existsFromSomeRoot(root, rel) {
 const BRIEF_DECISIONS_SECTION = 'Decisions already made';
 const BRIEF_FIXED_RULES = ['F1', 'F2', 'F3'];
 
+/* THE CASE OF F3. The mark alone let a lane hand over without ever saying whether there was a before/after or whether
+ * the work was left open for the owner. Now the BRIEF picks one case and the RECEIPT carries the line of that case, in
+ * the form written here (both templates show the same one). ONE reader, `briefFixedRules`, reads the case for both. */
+const F3_CASES = {
+  visible: 'F3 · visible — before/after: `<path>`',
+  functionality: "F3 · functionality — open on the owner's screen: <tab> · clicks: <A → B>",
+  'nothing visible': 'F3 · nothing visible — changes underneath: <what>',
+};
+const ANY_F3_CASE = Object.keys(F3_CASES).join('|');
+/** "Case: <case>", several together ("visible and functionality", "visible | nothing visible") or the template's gap
+ *  "Case: <…". Between two `\s*` there is always a mandatory literal: thousands of spaces stay linear. */
+const RE_F3_CASE = new RegExp(`(?<![\\p{L}\\p{N}])case\\s*:\\s*(?:(<)|((?:${ANY_F3_CASE})(?:\\s*(?:[|/,+]|(?:and|or)\\s)\\s*(?:${ANY_F3_CASE}))*)(?![\\p{L}\\p{N}]))`, 'giu');
+const RE_STARTS_FIXED_RULE = new RegExp(`^(?:${BRIEF_FIXED_RULES.join('|')})\\s*[·—–-]`);
+
+/** Removes the spaces and the emphasis marks at both ends. By hand: `/[\s*_`]+$/` starts again at every space, and a
+ *  reason with 100,000 of them in the middle hung `validate`. */
+function trimEmphasis(s) {
+  const t = String(s || '');
+  const edge = (c) => /[\s*_`]/.test(c);
+  let i = 0, j = t.length;
+  while (i < j && edge(t[i])) i++;
+  while (j > i && edge(t[j - 1])) j--;
+  return t.slice(i, j);
+}
+
 /** The BODY of an item: what is left after removing, in this order, the
  *  spaces, a bullet or number (followed by a space), more spaces, an opening
  *  bold or backtick, and more spaces. The rule (or its declaration)
@@ -12207,15 +12232,25 @@ function itemBody(line) {
  *  their mark, which ones it declares "does not apply" with a reason, and which declarations are
  *  broken (no reason, or not in the form). `{present: Set, notApplicable: {F<n>: reason}, broken: [{rule, line}]}`.
  *  A rule PRESENT with its mark on some line wins over a broken
- *  declaration on another: `fixedRulesFailures` filters the broken ones against the present ones. */
+ *  declaration on another: `fixedRulesFailures` filters the broken ones against the present ones.
+ *  And of F3, `cases: Set` with the ones its block picks —from its mark to the next fixed rule, or to the end— and
+ *  `gap: true` if the template's "Case: <…>" is still there. */
 function briefFixedRules(section) {
-  const out = { present: new Set(), notApplicable: {}, broken: [] };
+  const out = { present: new Set(), notApplicable: {}, broken: [], cases: new Set(), gap: false };
   if (section === null || section === undefined) return out;
   // ONE broken one is noted per rule (the first line): with 50,000 broken lines the
   // message does not grow without a cap, and whoever reads it fixes one line and validates again.
   const noteBroken = (f, l) => { if (!out.broken.some((y) => y.rule === f)) out.broken.push({ rule: f, line: l.trim() }); };
+  let inF3 = false;
   for (const l of linesOutsideFence(section)) {
     const body = itemBody(l);
+    if (RE_STARTS_FIXED_RULE.test(body)) inF3 = /^F3\s*·/.test(body);
+    if (inF3) {
+      for (const m of l.replace(/[*_`]/g, '').matchAll(RE_F3_CASE)) {
+        if (m[1]) out.gap = true;
+        else for (const c of m[2].toLowerCase().match(new RegExp(ANY_F3_CASE, 'g'))) out.cases.add(c);
+      }
+    }
     for (const f of BRIEF_FIXED_RULES) {
       if (!new RegExp('^' + f + '(?!\\d)').test(body)) continue;
       // The declaration: `F<n> — does not apply: <reason>`. ONE dash of
@@ -12223,7 +12258,7 @@ function briefFixedRules(section) {
       // to be left with text. Several dashes in a row ("---") is not the form.
       const m = new RegExp('^' + f + '\\s*[—–-]\\s*does\\s+not\\s+apply\\s*:(.*)$', 'i').exec(body);
       if (m) {
-        const reason = m[1].replace(/^[\s*_`]+|[\s*_`]+$/g, '').trim();
+        const reason = trimEmphasis(m[1]);
         if (reason) { if (!out.notApplicable[f]) out.notApplicable[f] = reason; }
         else noteBroken(f, l);
         continue;
@@ -12231,8 +12266,9 @@ function briefFixedRules(section) {
       // THE MARK FOLLOWED BY "does not apply" IS NOT THE RULE: `F2 · does not apply: investigation` neither carries F2 nor uses the
       // only valid exemption; it is checked BEFORE taking the mark as present. And with
       // any emphasis in front ("*does not apply*", "_does not apply_", "**does not apply**"),
-      // not only bold (`- F2 · *does not apply: …*` slipped through).
-      if (new RegExp('^' + f + '\\s*·\\s*[*_`]{0,2}\\s*does\\s+not\\s+apply\\b', 'i').test(body)) { noteBroken(f, l); continue; }
+      // not only bold (`- F2 · *does not apply: …*` slipped through). The second `\s*` lives INSIDE the group that
+      // demands emphasis: with the two in a row, "F3 ·" followed by 100,000 spaces hung `validate`.
+      if (new RegExp('^' + f + '\\s*·\\s*(?:[*_`]{1,2}\\s*)?does\\s+not\\s+apply\\b', 'i').test(body)) { noteBroken(f, l); continue; }
       if (new RegExp('^' + f + '\\s*·').test(body)) { out.present.add(f); continue; }
       // It starts with the rule and says "does not apply", but not in the exact form
       // (the dash or the colon is missing): it is said, instead of counting it as plainly missing.
@@ -12274,6 +12310,15 @@ function fixedRulesFailures(text) {
   if (missing.length) {
     failures.push(`field "## ${BRIEF_DECISIONS_SECTION}": the owner's fixed rule${missing.length > 1 ? 's' : ''} ${missing.join(', ')} ` +
       `${missing.length > 1 ? 'are' : 'is'} missing (neither with ${missing.length > 1 ? 'their' : 'its'} mark "${missing[0]} ·" nor declared "does not apply"). ${howToFix}`);
+  }
+  // F3 given with its mark picks ONE case: without it, the receipt does not know which proof it has to carry. And the
+  // template's gap does not stay, not even next to a case: the lane would read both.
+  if (r.present.has('F3') && !r.notApplicable.F3 && (r.cases.size !== 1 || r.gap)) {
+    const what = r.gap ? 'still has the template\'s gap "Case: <…>" unfilled'
+      : r.cases.size ? `picks ${r.cases.size} different cases (${[...r.cases].join(' · ')}) and it has to be one` : 'does not say its case';
+    failures.push(`field "## ${BRIEF_DECISIONS_SECTION}": the fixed rule F3 ${what}. Exact fix: on the F3 line write one of these three, ` +
+      `and only one: ${Object.keys(F3_CASES).map((c) => `"Case: ${c}"`).join(' · ')}. ` +
+      'If F3 does not apply to this lane, replace the whole rule with a line "F3 — does not apply: <reason>"');
   }
   return failures;
 }
@@ -12467,6 +12512,49 @@ function gradeProof(brief, cwd, lane, state, delivered, papers) {
   if (code.length) serious(`the code changed after the proof (${list(code)}): what is handed over is not what was proved. Run again ${order}`);
   const rest = count.filter((q) => !code.includes(q));
   if (rest.length) out.warnings.push(`after the proof, ${list(rest)} changed too: a document, or a file the receipt does not name`);
+  return out;
+}
+
+const RE_F3_LINE = new RegExp(`^F3\\s*·\\s*(${ANY_F3_CASE})\\s*[—–-]\\s*(.*)$`, 'ius');
+const F3_GAPS = Object.values(F3_CASES).join(' ').match(/<[^<>]*>/g);   // `<path>`, `<tab>`, `<A → B>` and `<what>`
+
+/** What `validate --receipt` demands about F3: `{failures, warnings}`. The brief picked a case, and the receipt that
+ *  DELIVERS carries its line in CLAIMED RESULT, filled in. A BLOCKED one is not asked, as in `gradeProof`; nor is
+ *  anything asked by a brief with no case (from before this existed) or with "F3 — does not apply: <reason>".
+ *  Limit: it looks at whether the proof is there and the path exists, not at what it shows. The orchestrator opens it. */
+function gradeF3(brief, cwd, state, result) {
+  const out = { failures: [], warnings: [] };
+  const r = briefFixedRules(briefSection(linesOutsideFence(brief).join('\n'), BRIEF_DECISIONS_SECTION));
+  if (!/^READY/i.test(state) || !r.present.has('F3') || r.notApplicable.F3 || !r.cases.size) return out;
+  if (r.cases.size > 1) {
+    out.warnings.push(`the brief picks ${r.cases.size} cases in F3 (${[...r.cases].join(' · ')}) and it has to be one: I did NOT check what the owner saw. Look at it yourself`);
+    return out;
+  }
+  const asked = [...r.cases][0];
+  const written = dispatchFolder(brief);
+  const base = written && fs.existsSync(written) ? written : cwd;   // the lane's folder; if it is gone, where it is validated
+  // Does it say something, or is it the template's gap? The provenance mark ([V]) says nothing either. The four exact
+  // gaps do not count even with text beside them; another `<…>` may be text: `Map<a, b>`.
+  const says = (t) => !F3_GAPS.some((h) => String(t || '').includes(h)) && /[\p{L}\p{N}]/u.test(String(t || '').replace(/<[^<>]*>|\[[VDS]\]/g, ''));
+  const whatIsMissing = {
+    visible: (t) => {
+      const file = ((/^before\s*\/\s*after\s*:\s*`([^`]+)`/i.exec(t) || [])[1] || '').trim();
+      if (!says(file)) return 'its line does not carry the path of the before/after, between backticks';
+      return fs.existsSync(path.resolve(base, file)) ? null : `the before/after it names does not exist on disk (${path.resolve(base, file)})`;
+    },
+    functionality: (t) => {
+      const parts = ((/^open on the owner['’]s screen\s*:(.*)$/is.exec(t) || [])[1] || '').split(/·\s*clicks\s*:/i);
+      return parts.length > 1 && parts.every(says) ? null : 'its line does not say which tab was left open and with which clicks it is reached';
+    },
+    'nothing visible': (t) => (says((/^changes underneath\s*:(.*)$/is.exec(t) || [])[1]) ? null : 'its line does not say what changes underneath'),
+  };
+  // The `*` are emphasis: out. The underscore stays: in a path it is one more letter.
+  const lines = linesOutsideFence(result).map((l) => RE_F3_LINE.exec(itemBody(l.replace(/\*/g, '')).trim())).filter(Boolean);
+  const own = lines.filter((m) => m[1].toLowerCase() === asked).map((m) => whatIsMissing[asked](m[2]));
+  if (own.includes(null)) return out;
+  const what = own.length ? own[0] : lines.length ? `the receipt carries the case "${lines[0][1].toLowerCase()}"` : 'CLAIMED RESULT does not carry its line';
+  out.failures.push(`the brief asks in F3 for "Case: ${asked}" and ${what}. Exact fix, in "## CLAIMED RESULT": "${F3_CASES[asked]}"` +
+    (asked === 'visible' ? `, with the path absolute or from ${base}` : ''));
   return out;
 }
 
@@ -14293,6 +14381,9 @@ function cliMode(argv) {
         const p = gradeProof(brief, cwd, lane, state, [...changed, ...nameStatus],
           [receiptPath, briefArg].map((x) => path.resolve(cwd, x)));
         failures.push(...p.failures); warnings.push(...p.warnings); proofLine = p.line;
+        // AND WHAT THE OWNER SAW: the line of the F3 case the brief picked.
+        const f3 = gradeF3(brief, cwd, state, sectionOf(receipt, 'CLAIMED RESULT'));
+        failures.push(...f3.failures); warnings.push(...f3.warnings);
       }
       // 3-bis. WHOEVER MAKES THE MESS CLEANS IT (the owner, 2026-09-16: "the orchestrator
       // is the one doing the cleaning up after its employees' work... or the same

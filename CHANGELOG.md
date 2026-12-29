@@ -2,6 +2,20 @@
 
 What you will notice in each release, in plain words, written for the person who uses the skill.
 
+## 1.4.0 — 2026-12-29 — what you see before the merge leaves a trace
+
+**What you have to do:** update. As a plugin, two commands and in this order: `claude plugin marketplace update orq`, then `claude plugin update orq@orq`. By hand, `git pull` and `/orq-install`. From now on every new brief says the case of its F3 rule: `Case: visible`, `Case: functionality` or `Case: nothing visible`. If it is missing, `validate --brief` tells you what to write. Briefs already handed out keep working: their receipts are asked for nothing new.
+
+### New
+
+- **A lane can no longer deliver without saying what you were shown.** `validate` only looked at whether rule F3 (the owner sees it before the merge) was written in the brief. Now the brief picks one of the three cases, and a READY receipt carries the proof of that one: the path of the before/after, which has to exist on disk; the tab left open on your screen and the clicks that lead to it; or what changes underneath. If the line is missing, is another case's or still has the template's gap, `validate --receipt` rejects it and gives the exact form. It looks at whether the proof is there, not at what it shows: you open that.
+- **The brief template asks for a real database.** A lane that touches an endpoint, a worker, a migration or a service with a database runs its integration suite against a real, disposable one before saying READY, and its receipt says which. It is written in the template; `validate` does not check it.
+- **A short guide for writing an issue,** at the end of `references/recon.md`: facts apart from assumptions, duplicates looked for first, open decisions left open, and the minimum tests.
+
+### Fixed
+
+- **`validate --brief` could seem hung** if a line of F1, F2 or F3 carried a very long run of spaces: with 200,000 in a row it took more than 40 seconds. It now answers at once.
+
 ## 1.3.1 — 2026-12-28 — `review` asks Codex for a model it accepts
 
 **What you have to do:** update. As a plugin, two commands and in this order: `claude plugin marketplace update orq`, then `claude plugin update orq@orq`. By hand, `git pull` and `/orq-install`. Then look at the briefs you had already written: where one says `review --model gpt-5.6-sol`, change it to `--model gpt-6-sol`, or delete the option and the default is used.

@@ -137,7 +137,7 @@ It is a global hook: if you break the script, it breaks in ALL of the owner's te
 - `fable` is not launched as a subagent.
 - **F1 · Reproduce before fixing.** Before touching code, a test that FAILS today on `master`; if it does not fail, STOPPED. *(Added to the fixture later: `validate --brief` now demands the three fixed rules.)*
 - **F2 · Test data ONLY through the screens.** Never via API or SQL.
-- **F3 · What the owner sees before the merge.** If the change is visible, before/after; if it is functionality, left open on their screen; if there is nothing visible, one line in the receipt.
+- **F3 · What the owner sees before the merge.** If the change is visible, before/after; if it is functionality, left open on their screen; if there is nothing visible, one line in the receipt. Case: nothing visible
 
 ## ESCALATE IF — stop and say so
 

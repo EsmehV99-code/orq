@@ -2275,6 +2275,21 @@ console.log('\nT52. THE README DOCUMENTS EVERY COMMAND, AGENT AND MAP THAT EXIST
       programsP.length > 0 && noRowP(mdT52).length === 0, `no row: ${noRowP(mdT52).join(', ') || '(--check names none)'}`);
     assert('  MUTANT: without the row of `gh`, the assertion above says so', noRowP(mdT52.replace(/^\| `gh`.*\n/m, '')).join() === 'gh');
   }
+  // WRITING AN ISSUE: the guide closes `references/recon.md`, and `SKILL.md` says when to open it.
+  {
+    const recon = (read(`${SKILL}/references/recon.md`) || '').replace(/\r\n/g, '\n');
+    const guide = (md) => { const m = /^### Writing an issue$/m.exec(md); return m ? md.slice(m.index).trimEnd() : ''; };
+    const guideOk = (md) => {
+      const g = guide(md);
+      return g !== '' && !/^#{1,6} /m.test(g.slice(g.indexOf('\n') + 1)) && ['assumptions', 'duplicates', 'decisions', 'tests'].every((w) => g.includes(w));
+    };
+    assert('`references/recon.md` ends with «Writing an issue»: facts and assumptions, duplicates, open decisions and tests', guideOk(recon), guide(recon).slice(0, 200));
+    assert('  MUTANT: with another section after it, the assertion above says so', !guideOk(`${recon.trimEnd()}\n\n## Another section\n`));
+    assert('  MUTANT: without the line about duplicates, it says so', !guideOk(recon.replace(/^- A search for duplicates.*\n/m, '')));
+    const rowRecon = (md) => md.split('\n').find((l) => /^\| `references\/recon\.md`/.test(l)) || '';
+    const skillText = read(`${SKILL}/SKILL.md`) || '';
+    assert('the row of `references/recon.md` in SKILL.md says «when writing an issue»', /when writing an issue/.test(rowRecon(skillText)), rowRecon(skillText));
+  }
   // The 12 plugs of the hook are NOT written in the README (it points at
   // `install/hooks-orchestrator.example.json`): they are checked in section C, against the
   // installer's PLUGS. What the README does have to do is say it and link the file.

@@ -494,18 +494,18 @@ console.log('\nG. T65: THE CHECK OF THE FIXED RULES (F1 · F2 · F3) DOES NOT GE
     (r50k.stdout || '').length < 4096 && ((r50k.stdout || '').match(/the fixed rule F2 is declared/g) || []).length === 1);
   // The three marks, but 30,000 lines of noise around them: it accepts, and in time.
   validateAdv('the three marks among 30,000 lines of noise',
-    '- **F1 · a.**\n' + '- noise\n'.repeat(30000) + '- **F2 · b.**\n- **F3 · c.**', 0);
+    '- **F1 · a.**\n' + '- noise\n'.repeat(30000) + '- **F2 · b.**\n- **F3 · c.** Case: visible', 0);
   // A fence opened and never closed after the marks: what is inside does not count, and it does not hang.
   validateAdv('fence opened and not closed after the marks', '```\n- F1 · a\n- F2 · b\n- F3 · c\n' + '- x\n'.repeat(1000), 1);
   // Odd characters: NUL, BOM and bidi inside the section.
-  validateAdv('NUL, BOM and bidi in the section', '\uFEFF- F1 · a\u0000\n- F2 · b\u202E\n- F3 · c', 0);
+  validateAdv('NUL, BOM and bidi in the section', '\uFEFF- F1 · a\u0000\n- F2 · b\u202E\n- F3 · c. Case: visible', 0);
   // The section completely empty.
   validateAdv('empty «Decisions already made» section', '', 1);
   // LONG LINES OF SPACES (Codex gpt-5.6-sol, round 3 of T65, HIGH; measured:
   // with the earlier expression 1,000 spaces = 196 ms, 3,000 = 5 s, 6,000 did not finish in 60 s).
   // End to end: 100,000 spaces + "x" between the three marks → accepts, within the ceiling.
   validateAdv('100,000 spaces + «x» between the marks',
-    '- F1 · a\n' + ' '.repeat(100000) + 'x\n- ' + ' '.repeat(100000) + 'F2 · b\n- F3 · c', 0);
+    '- F1 · a\n' + ' '.repeat(100000) + 'x\n- ' + ' '.repeat(100000) + 'F2 · b\n- F3 · c. Case: visible', 0);
   // And IN PROCESS, without the cost of starting node: the reader of the fixed rules with 6,000 and with
   // 200,000 spaces, in the three positions where the old expression got stuck. The cap was 100 ms and gave false
   // reds with the machine loaded (up to 151 ms; 2-20 is usual). It is 2 s: a reader that gets stuck goes over 50 s
@@ -526,8 +526,34 @@ console.log('\nG. T65: THE CHECK OF THE FIXED RULES (F1 · F2 · F3) DOES NOT GE
     linesOutsideFence('```\na\n``` comment\nb\n```\nc').join('|') === 'c' &&
     linesOutsideFence('```\na\n```   \nb').join('|') === 'b');
 
+  // THE CASE OF F3, with 100,000 spaces in every gap where one fits, on its line and in its block.
+  const SP3 = ' '.repeat(100000);
+  validateAdv('F3 · 100,000 spaces in its block, and two cases', `- F1 · a\n- F2 · b\n- F3 ·${SP3}x\n${SP3}Case${SP3}:${SP3}visible${SP3}and${SP3}functionality${SP3}`, 1);
+  for (const n of [6000, 200000]) {
+    const sp = ' '.repeat(n);
+    const lines = ['- F3 ·' + sp + 'x', sp + '**Case' + sp + ':' + sp + 'visible**' + sp + 'and' + sp + 'x', 'Case' + sp + 'x', 'Case:' + sp + 'x', 'Case:' + sp + '<' + sp];
+    const t0 = Date.now();
+    const r = briefFixedRules(lines.join('\n')), rNot = briefFixedRules('- F3 — does not apply: a' + sp + 'b');
+    const ms = Date.now() - t0;
+    inv(`F3 in process: ${n} spaces in five lines of its block, and in its «does not apply» reason → ${ms} ms (<${LINEAR_CAP_MS}) and reads right (only «visible», the gap and the reason)`,
+      ms < LINEAR_CAP_MS && !!r.cases && [...r.cases].join() === 'visible' && r.gap === true && rNot.notApplicable.F3 === 'a' + sp + 'b');
+  }
+  // ...and the F3 line of the RECEIPT, which another expression reads: spaces in all its gaps, and 100,000 unclosed «<».
+  // With no bullet on purpose: with one it goes first through the reader of the «— proof:» marker, which is not what is tested here.
+  const briefF3 = path.join(root, 'BRIEF-T67-hostile.md'), receiptF3 = path.join(root, 'RECEIPT-T67-hostile.md');
+  fs.writeFileSync(briefF3, briefWith('- F1 · a\n- F2 · b\n- F3 · c. Case: functionality'));
+  fs.writeFileSync(receiptF3, ['# RECEIPT — T67', '', '## STATE', 'READY', '- Recommended next step: nothing', '', '## CLAIMED RESULT', '- the thing works — proof: `x` → 1 OK',
+    `F3${SP3}·${SP3}functionality${SP3}—${SP3}open on the owner's screen${SP3}:${SP3}·${SP3}clicks${SP3}x`,
+    `F3 · functionality — open on the owner's screen: ${'<'.repeat(100000)} · clicks: ${'<'.repeat(100000)}`, '', '## FILES CHANGED', '```', ' a.js | 1 +\n 1 file changed, 1 insertion(+)', '```', '',
+    '## INPUTS USED', '- a', '', '## CONSTRAINTS AND DEVIATIONS', '- none', '', '## ASSUMPTIONS AND OPEN QUESTIONS', '- none', '', '## ESCALATIONS', 'none', ''].join('\n'));
+  const tF3 = Date.now();
+  const vF3 = spawnSync(process.execPath, [HOOK, 'validate', '--lane', 'T67', '--receipt', receiptF3, '--brief', briefF3], { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+  const msF3 = Date.now() - tF3;
+  inv(`F3 · the line of the receipt with 100,000 spaces and 100,000 «<» → ${msF3} ms (<${CEILING_MS}) and REJECTED for not saying the tab`,
+    msF3 < CEILING_MS && vF3.status === 1 && /the brief asks in F3 for "Case: functionality" and its line does not say which tab/.test(vF3.stdout));
+
   // THE READER OF THE `prove.js` ORDER, with the same hostile inputs.
-  const FIXED_OK = '- F1 · a\n- F2 · b\n- F3 · c';
+  const FIXED_OK = '- F1 · a\n- F2 · b\n- F3 · c. Case: visible';
   const ORDER = '`node scripts/prove.js --lane T20 --command "x"`';
   validateAdv('prove · 2 MB of «prove.js --lane» with no command', FIXED_OK, 1, 'prove.js --lane T1 --commands '.repeat(70000));
   const r50kP = validateAdv('prove · 50,000 empty «prove — does not apply:»', FIXED_OK, 1, '- prove — does not apply:\n'.repeat(50000));

@@ -3778,6 +3778,10 @@ const PROVE_OK = ['## Skills and tools you HAVE to use', '- prove — does not a
 // And «What you do», which is one of the three sections that `review --brief` reads (T63).
 const WHAT_YOU_DO_OK = ['## What you do — and what you do NOT', '- YES: what the test asks for. NO: anything else.'];
 
+// F3 says its case in the brief, and the READY receipt carries the line of that case. The two halves, for the samples.
+const F3_CASE_OK = 'Case: nothing visible';
+const F3_RECEIPT_OK = '- F3 · nothing visible — changes underneath: a toy brief';
+
 const GOOD_BRIEF = [
   '# T9 — test lane', '',
   '## YOUR ROLE — read this before anything else', 'You are the lane lead of lane T9.', '',
@@ -3787,7 +3791,7 @@ const GOOD_BRIEF = [
   '## Decisions already made — not re-litigated, not invented',
   '- **F1 · Reproduce before fixing.** A test that FAILS today on `origin/main`; if it does not fail, STOPPED.',
   '- **F2 · Test data ONLY through the screens.** Never via API or SQL.',
-  '- **F3 · What the owner sees before the merge.** If it is visible, before/after; if it is functionality, left open on their screen.', '',
+  `- **F3 · What the owner sees before the merge.** If it is visible, before/after; if it is functionality, left open on their screen. ${F3_CASE_OK}`, '',
   ...PROVE_OK, '', ...WHAT_YOU_DO_OK, '',
   '## Lane size: **NORMAL**', '',
   '## Where you work', '- Git repo: the test one', `- Folder: ${repo}`, '',
@@ -3850,7 +3854,7 @@ assert('(c) a mandatory section is missing: rejected, with the fix',
 // as the temporary files are cleaned — or it is run on another machine — the test
 // failed for something that is not the code. `good-brief-T3.md` is the literal copy
 // of the `BRIEF-T3-two-heights.md` of 09-15 (Codex gpt-6-astra, round 3), plus the
-// three fixed rules F1 · F2 · F3.
+// three fixed rules F1 · F2 · F3, the last one with its case.
 {
   const T3 = path.join(path.dirname(path.dirname(HOOK)), 'tests', 'fixtures', 'good-brief-T3.md');
   assert('(d) preparation: the real reference brief is versioned as a fixture',
@@ -3961,7 +3965,7 @@ assert('(e) `validate` with neither --receipt NOR --brief says BOTH modes',
     extra,
     '## CLAIMED RESULT',
     '- the thing works — proof: `node x.mjs` → 3 OK [V]',
-    '- the other thing too — proof: `node y.mjs` → 2 OK [V]', '',
+    '- the other thing too — proof: `node y.mjs` → 2 OK [V]', F3_RECEIPT_OK, '',
     '## FILES CHANGED', '```', ' src/x.js | 4 ++++',
     ' 1 file changed, 4 insertions(+)', 'M\tsrc/x.js', '```', '',
     '## INPUTS USED', '- nothing', '',
@@ -5280,7 +5284,7 @@ clearState(repo); setOwner(OWNER);
   fs.writeFileSync(brief36, GOOD_BRIEF);
   const receipt = (state, result) => [
     '# RECEIPT — T2', '', '## STATE', state, '- Subagent calls: 2', '- Recommended next step: integrate', '',
-    '## CLAIMED RESULT', result, '',
+    '## CLAIMED RESULT', result, F3_RECEIPT_OK, '',
     '## FILES CHANGED', '```', ' src/x.js | 4 ++++', ' 1 file changed, 4 insertions(+)', 'M\tsrc/x.js', '```', '',
     '## INPUTS USED', '- nothing', '', '## CONSTRAINTS AND DEVIATIONS', '- none: met', '',
     '## ASSUMPTIONS AND OPEN QUESTIONS', '- none', '', '## ESCALATIONS', 'none', '',
@@ -7004,7 +7008,7 @@ const buildSkill50 = (name, text) => {
     '# BRIEF — T10 (marker inside the item)',
     '', '## YOUR ROLE', 'lane lead',
     // The owner's fixed rules: mandatory.
-    '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', '- F3 · what the owner sees', '', ...PROVE_OK, '', ...WHAT_YOU_DO_OK,
+    '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', `- F3 · what the owner sees. ${F3_CASE_OK}`, '', ...PROVE_OK, '', ...WHAT_YOU_DO_OK,
     '', '## Lane size: **NORMAL**',
     '', '## Where you work', `- Folder: ${dir1}`,
     '', '## Your files (EXCLUSIVE)', '- a.js',
@@ -7028,7 +7032,7 @@ const buildSkill50 = (name, text) => {
     '', '## STATE', 'READY', '- Duration: 0:10', '- Recommended next step: integrate',
     '', '## CLAIMED RESULT',
     `- ${ITEM_WITH} — proof: \`validate --brief BRIEF-T10-marker.md\` → WARNING [V]`,
-    `- ${ITEM_WITHOUT} — proof: \`node tests/test-orchestrator-control.mjs\` → 0 FAILS [V]`,
+    `- ${ITEM_WITHOUT} — proof: \`node tests/test-orchestrator-control.mjs\` → 0 FAILS [V]`, F3_RECEIPT_OK,
     '', '## FILES CHANGED', '```', HEALTHY_DIFF, '```',
     '', '## INPUTS USED', '- Allowed by the brief: a.js',
     '', '## CONSTRAINTS AND DEVIATIONS', '- none: met',
@@ -7558,7 +7562,7 @@ clearState(repo); setOwner(OWNER);
   fs.writeFileSync(briefPath52, [
     '# BRIEF — T51 (an item that is left with no text)',
     '', '## YOUR ROLE', 'lane lead',
-    '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', '- F3 · what the owner sees', '', ...PROVE_OK, '', ...WHAT_YOU_DO_OK,   // the owner's fixed rules
+    '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', `- F3 · what the owner sees. ${F3_CASE_OK}`, '', ...PROVE_OK, '', ...WHAT_YOU_DO_OK,   // the owner's fixed rules
     '', '## Lane size: **NORMAL**',
     '', '## Where you work', `- Folder: ${dir52}`,
     '', '## Your files (EXCLUSIVE)', '- a.js',
@@ -7584,7 +7588,7 @@ clearState(repo); setOwner(OWNER);
     '# RECEIPT — T51',
     '', '## STATE', 'READY', '- Duration: 0:10', '- Recommended next step: integrate',
     '', '## CLAIMED RESULT',
-    `- ${GOOD_ITEM} — proof: \`node tests/test-orchestrator-control.mjs\` → 0 FAILS [V]`,
+    `- ${GOOD_ITEM} — proof: \`node tests/test-orchestrator-control.mjs\` → 0 FAILS [V]`, F3_RECEIPT_OK,
     '', '## FILES CHANGED', '```', HEALTHY_DIFF, '```',
     '', '## INPUTS USED', '- Allowed by the brief: a.js',
     '', '## CONSTRAINTS AND DEVIATIONS', '- none: met',
@@ -8613,7 +8617,7 @@ console.log('\n56. BOLD IS NOT A BULLET — a bold paragraph is not a requiremen
   fs.writeFileSync(briefBold, [
     '# BRIEF — T56 (bold inside "You are done when")',
     '', '## YOUR ROLE', 'lane lead',
-    '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', '- F3 · what the owner sees', '', ...PROVE_OK, '', ...WHAT_YOU_DO_OK,   // the owner's fixed rules
+    '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', `- F3 · what the owner sees. ${F3_CASE_OK}`, '', ...PROVE_OK, '', ...WHAT_YOU_DO_OK,   // the owner's fixed rules
     '', '## Lane size: **NORMAL**',
     '', '## Where you work', `- Folder: ${dirBold}`,
     '', '## Your files (EXCLUSIVE)', '- a.js',
@@ -8630,7 +8634,7 @@ console.log('\n56. BOLD IS NOT A BULLET — a bold paragraph is not a requiremen
     '# RECEIPT — T56', '', '## STATE', 'READY', '- Duration: 0:10',
     '- Recommended next step: integrate', '',
     '## CLAIMED RESULT',
-    `- ${REAL_ITEM} — proof: \`node tests/x.mjs\` → 3 OK [V]`, '',
+    `- ${REAL_ITEM} — proof: \`node tests/x.mjs\` → 3 OK [V]`, F3_RECEIPT_OK, '',
     '## FILES CHANGED', '```', ' a.js | 1 +', ' 1 file changed, 1 insertion(+)', '```', '',
     '## INPUTS USED', '- a.js', '',
     '## CONSTRAINTS AND DEVIATIONS', '- none: met', '',
@@ -8670,7 +8674,7 @@ console.log('\n56. BOLD IS NOT A BULLET — a bold paragraph is not a requiremen
   fs.writeFileSync(briefOnly, [
     '# BRIEF — T56b (ONLY the bold paragraph in "You are done when")',
     '', '## YOUR ROLE', 'lane lead',
-    '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', '- F3 · what the owner sees', '', ...PROVE_OK, '', ...WHAT_YOU_DO_OK,   // the owner's fixed rules
+    '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', `- F3 · what the owner sees. ${F3_CASE_OK}`, '', ...PROVE_OK, '', ...WHAT_YOU_DO_OK,   // the owner's fixed rules
     '', '## Lane size: **NORMAL**',
     '', '## Where you work', `- Folder: ${dirBold}`,
     '', '## Your files (EXCLUSIVE)', '- a.js',
@@ -8708,7 +8712,7 @@ console.log('\n56-bis. VALIDATE BRIEF — the instruction to stop has to be AFFI
     fs.writeFileSync(p, [
       `# BRIEF — ${name}`,
       '', '## YOUR ROLE', 'lane lead',
-      '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', '- F3 · what the owner sees', '', ...PROVE_OK, '', ...WHAT_YOU_DO_OK,   // the owner's fixed rules
+      '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', `- F3 · what the owner sees. ${F3_CASE_OK}`, '', ...PROVE_OK, '', ...WHAT_YOU_DO_OK,   // the owner's fixed rules
       '', '## Lane size: **NORMAL**',
       '', '## Where you work', `- Folder: ${dirEsc}`,
       '', '## Your files (EXCLUSIVE)', '- a.js',
@@ -10160,7 +10164,7 @@ console.log('\n59. LEFTOVERS OF T3 AND T6 — `fable` by subagent, persisted ide
     fs.writeFileSync(p, [
       `# BRIEF — ${name}`,
       '', '## YOUR ROLE', 'lane lead',
-      '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', '- F3 · what the owner sees', '', ...PROVE_OK, '', ...WHAT_YOU_DO_OK,   // the owner's fixed rules
+      '', '## Decisions already made', '- F1 · reproduce first', '- F2 · data through the screens', `- F3 · what the owner sees. ${F3_CASE_OK}`, '', ...PROVE_OK, '', ...WHAT_YOU_DO_OK,   // the owner's fixed rules
       '', '## Lane size: **NORMAL**',
       '', '## Where you work', `- Folder: ${dirG2}`,
       '', '## Your files (EXCLUSIVE)', '- `a.js`',
@@ -18378,13 +18382,14 @@ console.log('\nT65. VALIDATE --BRIEF DEMANDS F1 · F2 · F3 IN «DECISIONS ALREA
   // ...nor a fence «closed» with a line that carries text after it («``` comment»): in Markdown that is
   // content, the fence stays open and the marks that come later are still inside (Codex, round 3
   // of T65, HIGH; fixed in `linesOutsideFence`).
+  const LINE_F3 = `${LINE_F2.replace('F2', 'F3')} ${F3_CASE_OK}`;
   const CLOSE_WITH_TEXT = NO_SECTION.replace('## Lane size: **NORMAL**',
-    '## Decisions already made\n```\nexample\n``` comment\n' + LINE_F2.replace('F2', 'F1') + '\n' + LINE_F2 + '\n' + LINE_F2.replace('F2', 'F3') + '\n```\n\n## Lane size: **NORMAL**');
+    '## Decisions already made\n```\nexample\n``` comment\n' + LINE_F2.replace('F2', 'F1') + '\n' + LINE_F2 + '\n' + LINE_F3 + '\n```\n\n## Lane size: **NORMAL**');
   const vCloseWithText = v20(brief20('close-with-text', CLOSE_WITH_TEXT));
   assert('  ...and «``` comment» does NOT close the fence: the three marks that come after it are still inside, REJECTED (F1, F2, F3 missing)',
     vCloseWithText.status === 1 && /the owner's fixed rules F1, F2, F3 are missing/.test(vCloseWithText.stdout), vCloseWithText.stdout.slice(0, 900));
   // ...whereas the closing fence with only spaces after it («```   ») DOES close: the marks after it count.
-  const CLOSE_WITH_SPACES = CLOSE_WITH_TEXT.replace('``` comment\n', '```   \n').replace(LINE_F2.replace('F2', 'F3') + '\n```\n', LINE_F2.replace('F2', 'F3') + '\n');
+  const CLOSE_WITH_SPACES = CLOSE_WITH_TEXT.replace('``` comment\n', '```   \n').replace(LINE_F3 + '\n```\n', LINE_F3 + '\n');
   const vCloseWithSpaces = v20(brief20('close-with-spaces', CLOSE_WITH_SPACES));
   assert('  ...and «```   » (only spaces after it) DOES close the fence: the three marks after it count, OK and exit 0',
     vCloseWithSpaces.status === 0 && /^OK — the brief/.test(vCloseWithSpaces.stdout), vCloseWithSpaces.stdout.slice(0, 600));
@@ -18454,6 +18459,53 @@ console.log('\nT65. VALIDATE --BRIEF DEMANDS F1 · F2 · F3 IN «DECISIONS ALREA
   const vMutNoSection = v20(brief20('no-section-mutant', NO_SECTION), m20);
   assert('  ...and the brief WITHOUT the section is also ACCEPTED with the mutant — test (c) can fail',
     vMutNoSection.status === 0 && /^OK — the brief/.test(vMutNoSection.stdout), vMutNoSection.stdout.slice(0, 400));
+
+  // (i) F3 GIVEN WITH ITS MARK PICKS ONE CASE. The mark alone used to be enough, and the receipt could keep quiet about
+  // what the owner had to see. What is then asked of the receipt is in the T67 block.
+  const F3_BARE = '- **F3 · What the owner sees before the merge.** If it is visible, before/after; if it is functionality, left open on their screen.';
+  const withF3 = (lines) => GOOD_BRIEF.replace(`${F3_BARE} ${F3_CASE_OK}`, () => lines);
+  const vF3 = (name, lines, bin) => v20(brief20(`f3-${name}`, withF3(lines)), bin);
+  const RE_F3 = /field "## Decisions already made": the fixed rule F3 /;
+  const templateF3 = (/^- \*\*F3 · [^\n]*\n(?: {2,}\S[^\n]*\n)*/m.exec(fs.readFileSync(REAL_TEMPLATE, 'utf8').replace(/\r\n/g, '\n')) || [''])[0].trimEnd();
+  for (const [name, lines, why] of [
+    ['with no case (like the older ones)', F3_BARE, /does not say its case/],
+    ['with the template\'s block UNFILLED', templateF3, /still has the template's gap "Case: <…>" unfilled/],
+    ['with a case and, beside it, the template\'s gap UNFILLED', `${templateF3}\n  Case: visible`, /still has the template's gap/],
+    ['with two cases on two lines of its block', `${F3_BARE} Case: visible\n  - Case: functionality`, /picks 2 different cases \(visible · functionality\)/],
+    ['with two cases together', `${F3_BARE} Case: visible and functionality`, /picks 2 different cases/],
+    ['with the list of the three, with no `<>` and nothing picked', `${F3_BARE} Case: visible | functionality | nothing visible`, /picks 3 different cases/],
+    ['with a word that only starts the same', `${F3_BARE} Case: functionalities`, /does not say its case/],
+    ['with «not visible», which is none of the three', `${F3_BARE} Case: not visible`, /does not say its case/],
+    ['with «showcase: visible», which is not «Case:»', `${F3_BARE} A showcase: visible`, /does not say its case/],
+    ['with the case inside a fence', `${F3_BARE}\n\`\`\`\nCase: visible\n\`\`\``, /does not say its case/],
+    ['with the case on the NEXT rule, which is no longer its block', `${F3_BARE}\n- F1 · once more. Case: visible`, /does not say its case/],
+    ['with the case on the rule BEFORE', `- F2 · once more. Case: visible\n${F3_BARE}`, /does not say its case/]]) {
+    const v = vF3('no', lines);
+    assert(`T65 (i) F3 ${name}: REJECTED only for that, with the three options and the «does not apply» way out`,
+      v.status === 1 && /— 1 failure\(s\)/.test(v.stdout) && RE_F3.test(v.stdout) && why.test(v.stdout) &&
+      v.stdout.includes('"Case: visible" · "Case: functionality" · "Case: nothing visible"') && v.stdout.includes('"F3 — does not apply: <reason>"'), v.stdout.slice(0, 900));
+  }
+  const refusedF3 = [
+    ['«Case: visible»', `${F3_BARE} Case: visible`], ['«Case: functionality.»', `${F3_BARE} Case: functionality.`], ['«Case: nothing visible»', `${F3_BARE} Case: nothing visible`],
+    ['bold and capitals', `${F3_BARE} **CASE:** *Nothing Visible*`],
+    ['on a line of its block', `${F3_BARE}\n  - If the change is VISIBLE, before/after.\n\n  **Case: functionality**`],
+    ['the same case twice', `${F3_BARE} Case: visible\n  - Case: visible`],
+    ['the template\'s block with its gap filled', templateF3.replace(/Case: <[^>]*>/, 'Case: functionality')],
+    ['«F3 — does not apply: <reason>», with no case', '- F3 — does not apply: none of this is seen on a screen'],
+  ].filter(([, lines]) => !/^OK — the brief/.test(vF3('yes', lines).stdout)).map(([name]) => name);
+  assert('T65 (i) with ONE case (on its line or in its block, bold, capitals, repeated, or in the template\'s block) and with «F3 — does not apply: <reason>»: OK',
+    templateF3.includes('Case: <') && refusedF3.length === 0, `refused: ${refusedF3.join(' · ') || 'none'}`);
+  // MUTANTS: without the demand, without the "only one", without looking at the gap, and with a block that the next rule does not close.
+  for (const [name, from, to, lines] of [
+    ['without demanding the case, the brief without it', "if (r.present.has('F3') && !r.notApplicable.F3 && (r.cases.size !== 1 || r.gap)) {", 'if (false) {', F3_BARE],
+    ['without the «only one», the one with two cases', '(r.cases.size !== 1 || r.gap)', '(!r.cases.size || r.gap)', `${F3_BARE} Case: visible\n  - Case: functionality`],
+    ['without looking at the gap, the one that leaves it beside a case', '(r.cases.size !== 1 || r.gap)', 'r.cases.size !== 1', `${templateF3}\n  Case: visible`],
+    ['without closing the block, the one with the case on the next rule', 'inF3 = /^F3\\s*·/.test(body);', 'inF3 = inF3 || /^F3\\s*·/.test(body);', `${F3_BARE}\n- F1 · once more. Case: visible`]]) {
+    const mF3 = path.join(dir20, 'm-f3-case.js');
+    fs.writeFileSync(mF3, source.replace(from, () => to));
+    const v = vF3('mutant', lines, mF3);
+    assert(`T65 (i) MUTANT ${name} is ACCEPTED — its test can fail`, source.includes(from) && v.status === 0, v.stdout.slice(0, 400));
+  }
 }
 // ===== T65-END =====
 
@@ -18822,7 +18874,7 @@ console.log('\nT62. THE PROOF OF THE RECEIPT IS RUN BY `prove.js`, AND `validate
   const receipt62 = (state = 'READY', diff = ' src/a.js | 1 +\n 1 file changed, 1 insertion(+)\n') => {
     const p = path.join(dir62, 'RECEIPT-T62x.md');
     fs.writeFileSync(p, ['# RECEIPT — T62x', '', '## STATE', state, '- Recommended next step: integrate', '',
-      '## CLAIMED RESULT', '- the thing works — proof: `node tests/x.mjs` → 42 OK [V]', '',
+      '## CLAIMED RESULT', '- the thing works — proof: `node tests/x.mjs` → 42 OK [V]', F3_RECEIPT_OK, '',
       '## FILES CHANGED', '```', diff, '```', '', '## INPUTS USED', '- a', '',
       '## CONSTRAINTS AND DEVIATIONS', '- none: honored', '', '## ASSUMPTIONS AND OPEN QUESTIONS', '- none', '',
       '## ESCALATIONS', 'none', ''].join('\n'));
@@ -19186,6 +19238,117 @@ console.log('\nT66. THE PROGRAM\'S GIT DOES NOT LOCK THE INDEX');
     /finished: yes/.test(rev66.stdout) && !touched66(beforeRev66), `exit ${rev66.status}, ${touched66(beforeRev66)} ${rev66.stdout}${rev66.stderr}`);
 }
 // ===== T66-END =====
+
+/* ------------------------------ T67. WHAT THE OWNER SAW, IN THE RECEIPT */
+
+// The brief picks in F3 «Case: visible», «Case: functionality» or «Case: nothing visible» (T65 (i) tests that), and the
+// receipt that DELIVERS carries the line of that case. Before, a lane could hand over a visible change with no
+// before/after and `validate` said OK.
+console.log('\nT67. THE RECEIPT CARRIES THE PROOF OF THE F3 CASE ITS BRIEF PICKS');
+{
+  const dir67 = path.join(root, 't67');
+  // It is validated from ANOTHER repo on purpose: the relative path hangs from the lane's folder, not from where it is validated.
+  const lane67 = path.join(dir67, 'lane'), other67 = path.join(dir67, 'other');
+  for (const d of [lane67, other67]) { fs.mkdirSync(d, { recursive: true }); git(['init', '-q', '.'], d); git(['config', 'user.email', 't@t'], d); git(['config', 'user.name', 't'], d); }
+  fs.mkdirSync(path.join(lane67, 'docs'));
+  fs.writeFileSync(path.join(lane67, 'docs', 'before_after.html'), '<p>before | after</p>\n');
+  git(['add', '-A'], lane67); git(['commit', '-qm', 'base'], lane67);
+  const brief67 = (name, f3) => {
+    const p = path.join(dir67, `BRIEF-T67x-${name}.md`);
+    fs.writeFileSync(p, GOOD_BRIEF.replace(`- Folder: ${repo}`, () => `- Folder: ${lane67}`)
+      .replace(/^- \*\*F3 · [^\n]*$/m, () => f3).replace('- the other thing too\n', ''));
+    return p;
+  };
+  const F3_67 = '- **F3 · What the owner sees before the merge.**';
+  const withCase = (c) => brief67(c.replace(/ /g, '-'), `${F3_67} Case: ${c}`);
+  const v67 = (brief, f3, state = 'READY', bin = HOOK, eol = '\n') => {
+    const p = path.join(dir67, 'RECEIPT-T67x.md');
+    fs.writeFileSync(p, ['# RECEIPT — T67x', '', '## STATE', state, '- Recommended next step: integrate', '',
+      '## CLAIMED RESULT', '- the thing works — proof: `node tests/x.mjs` → 42 OK [V]', f3, '',
+      '## FILES CHANGED', '```', ' a.js | 1 +\n 1 file changed, 1 insertion(+)', '```', '', '## INPUTS USED', '- a', '',
+      '## CONSTRAINTS AND DEVIATIONS', '- none: honored', '', '## ASSUMPTIONS AND OPEN QUESTIONS', '- none', '', '## ESCALATIONS', 'none', ''].join('\n').replace(/\n/g, eol));
+    return cli(['validate', '--lane', 'T67x', '--receipt', p, '--brief', brief], other67, {}, bin);
+  };
+  const accepts67 = (r) => r.status === 0 && /^OK — the receipt/.test(r.stdout);
+  // Rejected ONLY over F3: it is the single failure, and its text is returned (empty if it is not).
+  const failure67 = (r) => (r.status === 1 && /— 1 failure\(s\)/.test(r.stdout) && (/^ +1\. (the brief asks in F3 .*)$/m.exec(r.stdout) || [])[1]) || '';
+  const GOOD67 = {
+    visible: '- F3 · visible — before/after: `docs/before_after.html`',
+    functionality: "- F3 · functionality — open on the owner's screen: Settings · clicks: Profile → Save",
+    'nothing visible': '- F3 · nothing visible — changes underneath: the query uses an index',
+  };
+  // The exact form comes from the receipt template, and the brief's shows the same one: if one changes on its own, this says so.
+  const templates67 = ['receipt-template.md', 'brief-template.md'].map((n) => fs.readFileSync(path.join(path.dirname(REAL_TEMPLATE), n), 'utf8'));
+  const form67 = (c) => ((templates67[0].split(/\r?\n/).find((l) => l.startsWith(`- F3 · ${c} — `)) || '').slice(2));
+  const without67 = {};
+  for (const c of Object.keys(GOOD67)) {
+    without67[c] = v67(withCase(c), '');
+    const withLine = v67(withCase(c), GOOD67[c]), f = failure67(without67[c]), form = form67(c);
+    assert(`T67 (a) «Case: ${c}»: a READY without its line, REJECTED with the exact form of both templates; with it, OK`,
+      f.includes(`"Case: ${c}"`) && form.length > 0 && f.includes(`"${form}"`) && templates67[1].includes(`"${form}"`) && accepts67(withLine),
+      `${without67[c].stdout.slice(0, 500)} || ${withLine.stdout.slice(0, 400)}`);
+  }
+
+  // (b) The line is there and proves nothing. Each one is rejected for ITS reason.
+  const wrong67 = (c, bad) => bad.filter(([, line, why]) => !why.test(failure67(v67(withCase(c), line)))).map(([name]) => name);
+  const w1 = wrong67('visible', [['a path that does not exist', '- F3 · visible — before/after: `docs/not-there.html`', /does not exist on disk/],
+    ['the gap', '- F3 · visible — before/after: `<path>` [V]', /does not carry the path/], ['no backticks', '- F3 · visible — before/after: docs/before_after.html', /does not carry the path/],
+    ['another case', GOOD67['nothing visible'], /carries the case "nothing visible"/], ['inside a fence', '```\n' + GOOD67.visible + '\n```', /does not carry its line/],
+    ['in the middle of a sentence', '- Missing the F3 · visible — before/after: `docs/before_after.html`', /does not carry its line/]]);
+  assert('T67 (b) «visible» with a path that does not exist, the `<path>` gap, no backticks, another case\'s line, in a fence or mid-sentence: REJECTED for that',
+    w1.length === 0, `not for that: ${w1.join(' · ')}`);
+  const w2 = wrong67('functionality', [['the gaps', "- F3 · functionality — open on the owner's screen: <tab> · clicks: <A → B> [V]", /does not say which tab/],
+    ['no clicks', "- F3 · functionality — open on the owner's screen: Settings", /does not say which tab/], ['another case', GOOD67.visible, /carries the case "visible"/]]);
+  const w3 = wrong67('nothing visible', [['the gap', '- F3 · nothing visible — changes underneath: <what>.', /does not say what changes/], ['empty', '- F3 · nothing visible — changes underneath:', /does not say what changes/],
+    ['another case', GOOD67.functionality, /carries the case "functionality"/]]);
+  assert('  ...and «functionality» or «nothing visible» with the `<…>` gap, half done or with another case\'s line, the same', w2.length === 0 && w3.length === 0, `not for that: ${[...w2, ...w3].join(' · ')}`);
+  // The template's four EXACT gaps do not count even with text beside them. Another `<…>` does.
+  const w4 = [...wrong67('visible', [['<path>', '- F3 · visible — before/after: `<path>/before_after.html`', /does not carry the path/]]),
+    ...wrong67('functionality', [['<tab>', "- F3 · functionality — open on the owner's screen: <tab> Settings · clicks: Profile → Save", /does not say which tab/],
+      ['<A → B>', "- F3 · functionality — open on the owner's screen: Settings · clicks: <A → B> later", /does not say which tab/]]),
+    ...wrong67('nothing visible', [['<what>', '- F3 · nothing visible — changes underneath: <what> pending', /does not say what changes/]])];
+  const generic67 = v67(withCase('nothing visible'), '- F3 · nothing visible — changes underneath: a `Map<a, b>` instead of the list');
+  assert('  ...nor with a template gap and text beside it, in the three cases; another `<…>`, like `Map<a, b>`, is text and counts',
+    w4.length === 0 && accepts67(generic67), `slipped through: ${w4.join(' · ') || 'none'} || ${generic67.stdout.slice(0, 300)}`);
+
+  // (c) What DOES count: the absolute path, bold, no bullet, a curly apostrophe, and a good line even if another is left unfilled.
+  const refused67 = [['absolute', 'visible', `- F3 · visible — before/after: \`${path.join(lane67, 'docs', 'before_after.html')}\` [V]`],
+    ['bold and capitals', 'visible', '- **F3 · VISIBLE** — **Before/After:** `docs/before_after.html`'], ['no bullet', 'visible', GOOD67.visible.slice(2)],
+    ['curly apostrophe', 'functionality', GOOD67.functionality.replace("'", '\u2019')],
+    ['the template\'s beside it', 'visible', `- F3 · visible — before/after: \`<path>\`\n${GOOD67.visible}\n- F3 · nothing visible — changes underneath: <what>`]]
+    .filter(([, c, line]) => !accepts67(v67(withCase(c), line))).map(([name]) => name);
+  assert('T67 (c) with the absolute path, bold, no bullet, a curly apostrophe or the template\'s other lines beside it: OK; and READY WITH DEVIATIONS has to carry it too',
+    refused67.length === 0 && failure67(v67(withCase('visible'), '', 'READY WITH DEVIATIONS')) !== '', `refused: ${refused67.join(' · ') || 'none'}`);
+  // Windows line endings: only what F3 says is looked at, not the exit code.
+  const crlf67 = Object.keys(GOOD67).filter((c) => /asks in F3/.test(v67(withCase(c), GOOD67[c], 'READY', HOOK, '\r\n').stdout));
+  assert('  ...and with Windows line endings (CRLF) the three good lines are read the same; without the line, it is still missed',
+    crlf67.length === 0 && /asks in F3/.test(v67(withCase('visible'), '', 'READY', HOOK, '\r\n').stdout), `misread: ${crlf67.join(' · ') || 'none'}`);
+
+  // (d) WHO IS NOT ASKED FOR ANYTHING, not even with a warning: a BLOCKED one, and the briefs from before.
+  const talk67 = [['BLOCKED', withCase('visible'), 'BLOCKED'], ['a brief with no case', brief67('old', `${F3_67} As always.`), 'READY'],
+    ['a brief with the gap', brief67('gap', `${F3_67} Case: <visible | functionality | nothing visible>`), 'READY'],
+    ['F3 does not apply', brief67('not-apply', '- F3 — does not apply: none of this is seen. Case: visible'), 'READY']]
+    .filter(([, brief, state]) => { const r = v67(brief, '', state); return !accepts67(r) || /F3/.test(r.stdout); }).map(([name]) => name);
+  assert('T67 (d) a BLOCKED receipt, a brief with no case (the older ones), with the gap or with «F3 — does not apply: <reason>»: OK and F3 is not even named; a READY with a case, it is',
+    talk67.length === 0 && failure67(without67.visible) !== '', `they talk: ${talk67.join(' · ') || 'none'}`);
+  const vTwo67 = v67(brief67('two', `${F3_67} Case: visible\n  - Case: functionality`), '');
+  assert('  ...and a brief with two cases, which `validate --brief` rejects, is a WARNING here: it says it did not check it',
+    accepts67(vTwo67) && /^WARNING: the brief picks 2 cases in F3 .*did NOT check/m.test(vTwo67.stdout), vTwo67.stdout.slice(0, 700));
+
+  // MUTANTS: without the call, without looking at the disk, without looking at the gap and without looking at who is asked.
+  for (const [name, from, to, c, line, state, accepted] of [
+    ['without the call, the READY without its line is ACCEPTED', 'failures.push(...f3.failures);', '', 'visible', '', 'READY', true],
+    ['without looking at the disk, the path that does not exist is ACCEPTED', 'return fs.existsSync(path.resolve(base, file)) ? null', 'return true ? null', 'visible', '- F3 · visible — before/after: `docs/not-there.html`', 'READY', true],
+    ['without looking at the gap, «<what>» is ACCEPTED', 'const says = (t) => ', 'const says = (t) => Boolean(t) || ', 'nothing visible', '- F3 · nothing visible — changes underneath: <what>', 'READY', true],
+    ['without the four exact gaps, «<what> pending» is ACCEPTED', "!F3_GAPS.some((h) => String(t || '').includes(h)) && ", '', 'nothing visible', '- F3 · nothing visible — changes underneath: <what> pending', 'READY', true],
+    ['without looking at who is asked, the BLOCKED one is REJECTED', "if (!/^READY/i.test(state) || !r.present.has('F3')", "if (!r.present.has('F3')", 'visible', '', 'BLOCKED', false]]) {
+    const m67 = path.join(dir67, 'm-f3.js');
+    fs.writeFileSync(m67, source.replace(from, () => to));
+    const v = v67(withCase(c), line, state, m67);
+    assert(`T67 MUTANT ${name} — its test can fail`, source.includes(from) && accepts67(v) === accepted, v.stdout.slice(0, 500));
+  }
+}
+// ===== T67-END =====
 
 /* ------------------------------------------------------------------- closing */
 
