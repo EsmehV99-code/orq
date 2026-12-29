@@ -170,7 +170,7 @@ working on the same thing.)*
 ## Skills and tools you HAVE to use  ← from STEP 1 (`references/recon.md`), already resolved
 - `<skill>` — <exactly when>. Mandatory because <reason>.
 - `<review skill/command>` — before proposing anything. The Codex round goes **with the brief inside**:
-  `node "<ORQ>/scripts/orchestrator-control.js" review --model gpt-5.6-sol --lane T<n> --brief <path of THIS brief> --out ~/dev/codex-out/T<n>-r<k>.md 2> ~/dev/codex-out/T<n>-r<k>.log`
+  `node "<ORQ>/scripts/orchestrator-control.js" review --model gpt-6-sol --lane T<n> --brief <path of THIS brief> --out ~/dev/codex-out/T<n>-r<k>.md 2> ~/dev/codex-out/T<n>-r<k>.log`
   (add `--risks "<what worries you>"` if you know where it can break). Without `--brief`, the reviewer
   does not have the contract and layer 3 is skipped: it says so in its output. The `2> .log` keeps the
   error output, which is where Codex writes its `model:` line: your receipt quotes it literally, with the

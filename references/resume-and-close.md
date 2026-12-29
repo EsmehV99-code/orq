@@ -79,7 +79,7 @@ the review, not meeting it. So, on every merge with conflicts resolved by hand:
 2. Check, by counting: **0 markers** (`<<<<<<<`, `=======`, `>>>>>>>`; careful, after
    `git checkout -m` they are called `ours`/`theirs`), **each entry only once**, and a **line count
    consistent** with what you put together. `node --check` on every `.js`/`.mjs` touched.
-3. **One targeted Codex round on the resolved files** (`review --model gpt-5.6-sol` with the diff of
+3. **One targeted Codex round on the resolved files** (`review --model gpt-6-sol` with the diff of
    the merge in progress) and record THAT review in the gate before the merge commit.
 4. Only then the merge commit, and afterwards the suites on `master`.
 

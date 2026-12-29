@@ -123,7 +123,7 @@ flowchart LR
 | **A lead's sub-agents** | The chunks of a big lane: the hard part to Opus, the standard part to Sonnet, the mechanical part to Haiku | Opus / Sonnet / Haiku | `references/dispatch.md`, the table of who does what (command tiers) |
 | **Disposable reader** | Opens the long stuff (logs, suites), summarizes in at most 30 lines, and dies | Haiku | `agents/disposable-reader.md` (`model: haiku`), `references/dispatch.md`, "Disposable reader" row |
 | **Receipt verifier** | Checks a receipt's claims one by one | Sonnet | `agents/receipt-verifier.md` (`model: sonnet`) |
-| **Codex Sol** | Second opinion from **another provider** before saving to history | gpt-5.6-sol | `scripts/orchestrator-control.js`, subcommand `review` |
+| **Codex Sol** | Second opinion from **another provider** before saving to history | gpt-6-sol | `scripts/orchestrator-control.js`, subcommand `review` |
 
 ### Table 1 — each box, and its real command or file
 
