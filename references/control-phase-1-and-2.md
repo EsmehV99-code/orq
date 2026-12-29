@@ -528,10 +528,6 @@ evidence), not inside the suite.
 - **In failure 5, if memory, the document and the hook all say the same false datum, no local
   mechanism can deduce the correct identity.** That is why the register is born EMPTY: only what the
   owner approves against GitHub's `node_id` counts, and absence produces `UNKNOWN`, not a guess.
-- **`issues-con-duenno.js` still has a collaborator's handle wrong** (it says `<handle>`, which is
-  Sharky). The owner said on 08-11 to leave it as it is, so **it has not been touched**. When someone
-  wants to fix it, have it read this register instead of repeating handles. *(External hook, not part
-  of this port; name kept as-is.)*
 
 ---
 
