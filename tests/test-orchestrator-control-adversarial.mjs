@@ -673,7 +673,7 @@ console.log('\nI. WHAT OTHERS WRITE IN A PR IS TEXT, NOT AN ORDER');
   const TIMED = copy('i-with-time.js', source);
   const merge = (sid, hook = TIMED) => {
     const t0 = Date.now();
-    const r = spawnSync('node', [hook], { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 60000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env },
+    const r = spawnSync(process.execPath, [hook], { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 60000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env },
       input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: repo, session_id: sid, tool_input: { command: 'gh pr merge 7 -R a/b' } }) });
     let j = {}; try { j = JSON.parse(r.stdout); } catch { /* quiet */ }
     const h = j.hookSpecificOutput || {};
@@ -744,7 +744,7 @@ console.log('\nJ. 100,000 SPACES IN A BOX AND IN THE ERROR OF `gh`');
   reactivate();
   const pulse = probe('`gh` answers an error with 100,000 spaces, in four places', () => {
     const t0 = Date.now();
-    const r = spawnSync('node', [HOOK, 'pulse'], { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 60000, env: { ...process.env, PATH, Path: PATH } });
+    const r = spawnSync(process.execPath, [HOOK, 'pulse'], { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 60000, env: { ...process.env, PATH, Path: PATH } });
     return { code: r.status, stdout: r.stdout || '', ms: Date.now() - t0 };
   });
   inv('...and it is said in one short line', /^PRs: I COULD NOT CHECK THEM \(`gh` answered with an error: HTTP 401: Bad credentials\)/m.test(pulse.stdout) && pulse.stdout.length < 1000);
