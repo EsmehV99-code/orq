@@ -1095,6 +1095,7 @@ const GATE_LABEL = {
   own_load: 'this terminal was filling up its own memory',
   lane_handoff: 'a lane changed hands',
   spec_stale: 'a spec went stale',
+  unread_comments: 'a PR was about to be merged with unread comments',
   startup: 'something about startup needs a person',
 };
 

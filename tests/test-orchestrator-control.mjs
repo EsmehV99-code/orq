@@ -94,11 +94,13 @@ const fire = (payload, bin = HOOK, env = {}) => {
 // mutant tests only its own thing again. Whoever wants to test the unreadable
 // template passes it empty or at a path that does not exist, and that is exactly
 // the test (13).
+// AND WITH A SHORT CAP for the orphans query: with the real one (30 s) a `pulse` on a loaded machine can take 39 s, and here
+// it is cut at 30. Whoever tests that query sets their own cap.
 const REAL_TEMPLATE = path.join(path.dirname(path.dirname(HOOK)), 'references', 'brief-template.md');
 const cli = (args, cwd, env = {}, bin = HOOK) => spawnSync('node', [bin, ...args], {
   cwd, encoding: 'utf8', windowsHide: true, timeout: 30000,
   env: { ...process.env, ORCH_CONFIG: NO_CONFIG, CLAUDE_CONFIG_DIR: TOY_SETTINGS,
-    ORCH_TEMPLATE: REAL_TEMPLATE, ...env },
+    ORCH_TEMPLATE: REAL_TEMPLATE, ORCH_ORPHANS_MS: '3000', ...env },
 });
 
 const readState = (repo) =>
@@ -4943,7 +4945,7 @@ assert('  ...and it records NOTHING as approved',
 // ---- 2c. verdict WITH findings ---------------------------------------------
 {
   const rev2c = cliRev(['review', '--lane', 'T90-findings'],
-    { ORCH_CODEX_CMD: STUB_CMD31, STUB_VERDICT: 'VERDICT: THERE ARE FINDINGS\n- something' });
+    { ORCH_CODEX_CMD: STUB_CMD31, STUB_VERDICT: '- something\nVERDICT: 1 REMAIN' });
   assert('(2c) verdict WITH findings -> "has findings: YES" and "APPROVED: NO", exit 1',
     rev2c.status === 1 && /has findings: YES/.test(rev2c.stdout || '') && /APPROVED: NO/.test(rev2c.stdout || ''),
     (rev2c.stdout || '').slice(0, 500));
@@ -5080,9 +5082,10 @@ assert('  ...and it records NOTHING as approved',
   fs.appendFileSync(path.join(reviewRepo, 'a.txt'), 'more\n');
   const rev2k = cliRev(['review', '--lane', 'T94-suffix'],
     { ORCH_CODEX_CMD: STUB_CMD31, STUB_VERDICT: 'VERDICT: NO OPEN FINDINGS but 2 remain' });
+  // It is neither of the two forms it is asked for: UNKNOWN, neither "no" nor "YES".
   assert('(2k) "VERDICT: NO OPEN FINDINGS but 2 remain" does NOT approve',
     rev2k.status === 1 && /APPROVED: NO/.test(rev2k.stdout || '') &&
-    /has findings: YES/.test(rev2k.stdout || ''), (rev2k.stdout || '').slice(0, 500));
+    /has findings: UNKNOWN/.test(rev2k.stdout || ''), (rev2k.stdout || '').slice(0, 500));
   git(['checkout', '--', 'a.txt'], reviewRepo);
 
   // (2l) THE PROGRAM CHANGES WHILE CODEX REVIEWS. The round belongs to the PREVIOUS
@@ -10640,7 +10643,7 @@ console.log('\n61. T8 — `review`: three layers, bounded by HUNKS and a close b
     /nor authorizes you/.test(promptA.replace(/\s+/g, ' ')), promptA.slice(0, 200));
   const rowA = rowT8('T8a');
   assert('  ...and the row keeps `prompt_version`, `angles_applied` and `layer3`',
-    !!rowA && rowA.prompt_version === 2 && Array.isArray(rowA.angles_applied) &&
+    !!rowA && rowA.prompt_version === 3 && Array.isArray(rowA.angles_applied) &&
     rowA.angles_applied.join() === 'toy-angle-t8' &&
     rowA.layer3 && rowA.layer3.risks === true && rowA.layer3.brief === true, JSON.stringify(rowA));
 
@@ -13113,9 +13116,24 @@ const t5Cc = fire(evBash('git -c user.name=x commit -m "y"'));
 assert('  ...and `git -c k=v commit` too',
   /git commit/.test(t5Cc.stdout), t5Cc.stdout.slice(0, 200));
 
+// A `gh pr merge` asks GitHub for the comments of the PR. Here, in T54 and in T60 what is tested is the PERMIT, so a toy
+// `gh` that never brings any answers: the network is not touched, and what they claim does not change.
+const quietGh = () => {
+  const d = path.join(root, 'quiet-gh'), js = path.join(d, 'gh.js'), win = process.platform === 'win32';
+  if (!fs.existsSync(js)) {
+    fs.mkdirSync(d);
+    fs.writeFileSync(js, `if (/^gh\\.exe$/i.test(require('path').basename(process.execPath)) || require.main === module) {
+  const none = { totalCount: 0, nodes: [] }, url = 'https://github.com/a/b/pull/1';
+  if (!/ (graphql|view) /.test(process.argv.join(' '))) process.exit(1);
+  require('fs').writeSync(1, JSON.stringify({ url, data: { repository: { pullRequest: { url, comments: none, reviews: none, reviewThreads: none } } } })); process.exit(0); }\n`);
+    if (!win) fs.writeFileSync(path.join(d, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${js}" "$@"\n`, { mode: 0o755 });
+    else { try { fs.linkSync(process.execPath, path.join(d, 'gh.exe')); } catch { fs.copyFileSync(process.execPath, path.join(d, 'gh.exe')); } }
+  }
+  return { PATH: [d, process.env.PATH].join(path.delimiter), NODE_OPTIONS: win ? `--require "${js.replace(/\\/g, '/')}"` : '' };
+};
 assert('T5 (q) `gh pr create` belongs to the git group and `gh pr merge` to the merge group',
   /gh pr create/.test(fire(evBash('gh pr create --fill')).stdout) &&
-  /gh pr merge/.test(fire(evBash('gh pr merge 12 --squash')).stdout));
+  /gh pr merge/.test(fire(evBash('gh pr merge 12 --squash'), HOOK, quietGh()).stdout));
 
 // A commit message with `&&` inside does NOT invent a second command: if the
 // quotes were not respected, this would be read as a push to `master` and the
@@ -13180,7 +13198,7 @@ assert('T5 (w) merge from the ORCHESTRATOR with a permit: event, no alert',
 const t5MergeLane = fire(evBash('git merge --no-ff T5-git-permits', { session_id: 'any-lane' }));
 assert('T5 (x) merge from a LANE: warns even with a merge permit',
   /the merge belongs to the orchestrator/.test(t5MergeLane.stdout), t5MergeLane.stdout.slice(0, 300));
-const t5MergeAgent = fire(evBash('gh pr merge 7 --merge', { agent_id: 'aaaabbbbccccdddd' }));
+const t5MergeAgent = fire(evBash('gh pr merge 7 --merge', { agent_id: 'aaaabbbbccccdddd' }), HOOK, quietGh());
 assert('  ...and from a SUBAGENT too',
   /SUBAGENT/.test(t5MergeAgent.stdout), t5MergeAgent.stdout.slice(0, 300));
 
@@ -15119,8 +15137,8 @@ if (process.platform !== 'win32') {
   const { spawn } = await import('node:child_process');
   const mark22 = 't22-' + crypto.randomBytes(4).toString('hex');
   const fake22 = (q) => `C:\\${mark22}-does-not-exist\\.claude\\hooks\\fake-${q}.js`;
-  // T47 (25-09): the process query has a 3 s cap (script:
-  // ORPHANS_CAP_MS, which is NOT raised). Before, exhausting it left the pulse quiet
+  // T47 (25-09): the process query has a cap (script: ORPHANS_CAP_MS, 30 s;
+  // it used to be 3). Before T47, exhausting it left the pulse quiet
   // and the test read that silence as «did not warn» = FAIL with the machine
   // loaded. Since T47 the pulse SAYS it (line «orphans: query exhausted
   // (N ms of M), not checked this round») and leaves the mark
@@ -15136,8 +15154,14 @@ if (process.platform !== 'win32') {
   const RE_EXHAUSTED22 = /^orphans: query exhausted (?:\(\d+ ms of \d+\)|2 times \(\d+ ms \+ \d+ ms of \d+\)), not checked this round$/m;
   const last22 = () => { try { return readState(repo).orphans_last || null; } catch { return null; } };
   const wait22 = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  // Where the query is meant to be EXHAUSTED, the short cap: with the 30 s one each of those rounds would take over half a
+  // minute. And 60 s for the pulse, which with the whole cap can reach 39.
+  const SHORT22 = { ORCH_ORPHANS_MS: '3000' };
+  // And 6 s where the toy lister DOES answer: on a loaded machine PowerShell takes more than 3 just to start.
+  const ANSWERS22 = { ORCH_ORPHANS_MS: '6000' };
   const onePulse22 = (env = {}, bin = HOOK) => {
-    const r = cli(['pulse'], repo, { ORCH_ORPHANS_MIN: '0', ...env }, bin);
+    const r = spawnSync('node', [bin, 'pulse'], { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 60000,
+      env: { ...process.env, ORCH_CONFIG: NO_CONFIG, CLAUDE_CONFIG_DIR: TOY_SETTINGS, ORCH_ORPHANS_MIN: '0', ...env } });
     return { code: r.status, out: String(r.stdout || ''), err: String(r.stderr || ''), mark: last22() };
   };
   const pulse22 = (env = {}, bin = HOOK, { retry = true } = {}) => {
@@ -15158,7 +15182,8 @@ if (process.platform !== 'win32') {
   const assert22 = (name, res, cond, detail, { requireOk = false } = {}) => {
     if (!res.exhausted) { assert(name, cond, detail); return; }
     if (requireOk) { assert(`${name} [requires a query that finished: exhausted twice]`, false, res.out.slice(0, 300)); return; }
-    if (res.code === 0 && RE_EXHAUSTED22.test(res.out) && !/ORPHAN HOOKS/.test(res.out)) {
+    // (On the test's own retry the pulse keeps quiet about a failure it has already said.)
+    if (res.code === 0 && (res.retried || RE_EXHAUSTED22.test(res.out)) && !/ORPHAN HOOKS/.test(res.out)) {
       ok++; inconclusive22++;
       console.log(`  OK    ${name} (query exhausted, inconclusive)`);
     } else assert(`${name} [exhausted, but the pulse did not say so]`, false, res.out.slice(0, 300));
@@ -15340,13 +15365,13 @@ if (process.platform !== 'win32') {
 
     // ===== T47: TOY process listers =====
     // Copies of the script with the PowerShell query preceded by something else
-    // (like the mutants below): one that takes longer than the REAL 3 s cap, one
+    // (like the mutants below): one that takes longer than the cap it is given, one
     // that returns something that is not JSON, and one that is exhausted only the
     // first time. The `ok` path is tested above with real processes.
     const source47 = fs.readFileSync(HOOK, 'utf8');
     const ANCHOR_PS47 = 'const PS_ORPHANS = "';
-    assert('T22 preparation T47: the process query (`PS_ORPHANS`) and the 3000 ms cap are in the script',
-      source47.includes(ANCHOR_PS47) && /^const ORPHANS_CAP_MS = 3000;/m.test(source47));
+    assert('T22 preparation T47: the process query (`PS_ORPHANS`) and the 30000 ms cap are in the script',
+      source47.includes(ANCHOR_PS47) && /^const ORPHANS_CAP_MS = 30000;/m.test(source47));
     const withPs47 = (name, prefix, src = source47) => {
       const p = path.join(root, `t47-${name}.js`);
       fs.writeFileSync(p, src.replace(ANCHOR_PS47, ANCHOR_PS47 + prefix));
@@ -15359,13 +15384,11 @@ if (process.platform !== 'win32') {
     const condF2 = (r) => !!r.mark && r.mark.status === 'exhausted' && Number.isFinite(r.mark.ms) &&
       !isNaN(Date.parse(r.mark.at)) && !/no orphans/i.test(r.out) && !/ORPHAN HOOKS/.test(r.out);
 
-    // (f2) a REALLY EXHAUSTED query, with the 3 s cap intact.
+    // (f2) a REALLY EXHAUSTED query, with the short cap.
     clearState(repo);
     const slow47 = withPs47('slow', SLOW47);
     const beforeF2 = JSON.stringify(warned22());
-    const t0f2 = Date.now();
-    const f2 = pulse22({}, slow47, { retry: false });
-    const tookF2 = Date.now() - t0f2;
+    const f2 = pulse22(SHORT22, slow47, { retry: false });
     const mF2 = f2.out.match(RE_CAP47) || [];
     const capF2 = Number(mF2[1] || mF2[2]);
     const maxF2 = 3000 * attemptsCap47(f2.out);   // T53
@@ -15374,8 +15397,8 @@ if (process.platform !== 'win32') {
       `code=${f2.code} out=${f2.out.slice(0, 300)} err=${f2.err.slice(0, 200)}`);
     assert('T22 (f2) ...leaves `orphans_last` = {status: exhausted, ms, at}, does NOT say «no orphans», does not warn and does not touch `orphans_warned`',
       condF2(f2) && JSON.stringify(warned22()) === beforeF2, `mark=${JSON.stringify(f2.mark)} out=${f2.out.slice(0, 300)}`);
-    assert('T22 (f2) ...with the 3 s cap not raised: the line says «of M» with M ≤ 3000 and the pulse does not wait for the lister\'s 12 s',
-      Number.isFinite(capF2) && capF2 > 0 && capF2 <= maxF2 && tookF2 < 11000, `M=${capF2} (max ${maxF2}) took=${tookF2}ms`);
+    assert('T22 (f2) ...with the cap at 3 s: the line says «of M» with M ≤ 3000 and the pulse does not wait for the lister\'s 12 s',
+      Number.isFinite(capF2) && capF2 > 0 && capF2 <= maxF2 && !!f2.mark && f2.mark.ms < 6000, `M=${capF2} (max ${maxF2}) mark=${JSON.stringify(f2.mark)}`);   // how long the query took, not the whole process
     const st47 = cli(['status'], repo);
     assert('T22 (f2) `status` shows the last query: «orphans: last query exhausted (N ms, hh:mm)»',
       st47.status === 0 && /^orphans: last query exhausted \(\d+ ms, \d\d:\d\d\)$/m.test(String(st47.stdout || '')),
@@ -15445,7 +15468,7 @@ if (process.platform !== 'win32') {
     let f5;
     try {
       fs.writeFileSync(lock47, JSON.stringify({ owner: 'other-process-t47', at: Date.now(), pid: process.pid }));
-      f5 = onePulse22({}, slow47);
+      f5 = onePulse22(SHORT22, slow47);
     } finally { try { fs.unlinkSync(lock47); } catch { /* it was no longer there */ } }
     assert('T22 (f5) with the lock busy: the pulse exits 0 and still says «query exhausted … (and without the lock: it was not written down)»',
       f5.code === 0 && /^orphans: query exhausted (?:\(\d+ ms of \d+\)|2 times \(\d+ ms \+ \d+ ms of \d+\)), not checked this round \(and without the lock: it was not written down\)$/m.test(f5.out) &&   // T53: both forms
@@ -15458,7 +15481,7 @@ if (process.platform !== 'win32') {
       clearState(repo);
       edit22((L) => { L.orphans_last = previous; });
       const t0m = Date.now();
-      const r = onePulse22({}, bin);
+      const r = onePulse22(SHORT22, bin);
       return { ...r, t0m, t1m: Date.now() };
     };
     const recent47 = { status: 'ok', ms: 7, at: new Date(Date.now() + 45000).toISOString() };
@@ -15483,35 +15506,38 @@ if (process.platform !== 'win32') {
     // The first pulse is always exhausted (the toy sleeps 12 s); if there was no
     // retry, this is FAIL, not «inconclusive».
     let nFlaky47 = 0;
+    // The 2nd query answers at once, with the real orphan inside. The real one takes longer than the short cap (it is already
+    // tested by (a) and its controls, with the whole cap).
+    const second47 = () => json47({ ids: [1], node: [{ pid: pidH, ppid: 999999001, ms: 600000, cmd: fake22('orphan').replace(/\\/g, '/') }] });
     const flaky47 = (src = source47) => {
       const flag = path.join(root, `t47-flag-${++nFlaky47}`).replace(/\\/g, '/');
-      return withPs47(`flaky-${nFlaky47}`, `if(-not(Test-Path -LiteralPath '${flag}')){New-Item -ItemType File -Path '${flag}'|Out-Null;${SLOW47}};`, src);
+      return withPs47(`flaky-${nFlaky47}`, `if(-not(Test-Path -LiteralPath '${flag}')){New-Item -ItemType File -Path '${flag}'|Out-Null;${SLOW47}};${second47()}`, src);
     };
     // T53 (authorized by the orchestrator, 25-09): since T53 the retry is made by the
     // PULSE (once, after 2 s, with the same cap), not by the test. (h)
     // runs ONE pulse without the test's retry and demands that THAT pulse
     // retried: mark with `attempts: 2`. If the 2nd attempt is also exhausted
     // (loaded machine), «inconclusive» with the reason in view.
-    const RETRY_IF53 = "    if (orphans && orphans.status === 'exhausted' && leftAfterWait >= 50) {";
+    const RETRY_IF53 = "    if (orphans && orphans.status === 'exhausted' && leftAfterWait >= orphansCap(orphanOpts.capMs) / 2) {";
     assert('T22 preparation T53: the pulse\'s retry (only on `exhausted`) is in the script', source47.includes(RETRY_IF53));
     const sourceNoRetry53 = source47.replace(RETRY_IF53, '    if (false) { /* MUTANT T53: no retry */');
     const judgeH47 = (r) => (!r.mark || r.mark.attempts !== 2 ? 'fail' : r.exhausted ? 'inconclusive'
       : (r.code === 0 && r.mark.status === 'ok' && names22(r.out, pidH) ? 'ok' : 'fail'));
     const NAME_H47 = 'T22 (h) query exhausted the 1st time and not the 2nd: the PULSE retries ONCE after 2 s and the warning arrives';
     clearState(repo);
-    const h = pulse22({}, flaky47(), { retry: false });
+    const h = pulse22(ANSWERS22, flaky47(), { retry: false });
     if (judgeH47(h) === 'fail') assert(NAME_H47, false, `mark=${JSON.stringify(h.mark)} out=${h.out.slice(0, 300)}`);
     else assert22(NAME_H47, h, judgeH47(h) === 'ok', h.out.slice(0, 300));
     // MUTANTS T47. (1) Without the retry (since T53, the pulse's), the same case (h) falls.
     clearState(repo);
-    const hm = pulse22({}, flaky47(sourceNoRetry53), { retry: false });
+    const hm = pulse22(ANSWERS22, flaky47(sourceNoRetry53), { retry: false });
     assert('T22 MUTANT T47 (no retry): the query that is exhausted the 1st time leaves (h) in FAIL',
       judgeH47(hm) === 'fail' && hm.exhausted, `mark=${JSON.stringify(hm.mark)}`);
     // (2) Without the mark in the script, (f2) misses it.
     const MARK_LINE47 = '    L.orphans_last = { status: r.status, ms: r.ms, at };';
     assert('T22 mutant preparation T47: the `orphans_last` mark is written in the script', source47.includes(MARK_LINE47));
     clearState(repo);
-    const noMark = pulse22({}, withPs47('no-mark', SLOW47, source47.replace(MARK_LINE47, '  void 0; /* MUTANT T47 */')), { retry: false });
+    const noMark = pulse22(SHORT22, withPs47('no-mark', SLOW47, source47.replace(MARK_LINE47, '  void 0; /* MUTANT T47 */')), { retry: false });
     assert('T22 MUTANT T47 (without the mark): the exhausted pulse leaves no `orphans_last` → test (f2) catches it',
       !condF2(noMark) && noMark.mark === null, `mark=${JSON.stringify(noMark.mark)} out=${noMark.out.slice(0, 200)}`);
     // ===== END T47 =====
@@ -15530,7 +15556,8 @@ if (process.platform !== 'win32') {
 
     // ===== T53 =====
     // The PULSE retries ONCE if the process query is exhausted (rule
-    // R880c5c, 25-09): 2 s later (`ORPHANS_RETRY_MS`), with the SAME 3 s cap;
+    // R880c5c, 25-09): 2 s later (`ORPHANS_RETRY_MS`), with the SAME cap
+    // (30 s; here, the short one) and if at least half of it is left;
     // `broken` is not retried; never more than two attempts. Toy listers
     // with a COUNTER: each call to the query notes its time (ms) in
     // a file, so calls are counted and the wait between them is measured.
@@ -15542,16 +15569,16 @@ if (process.platform !== 'win32') {
     const RE_TWO53 = /^orphans: query exhausted 2 times \((\d+) ms \+ (\d+) ms of (\d+)\), not checked this round$/m;
     const RE_STATUS_TWO53 = /^orphans: that query cost 2 attempts/m;
     const WAIT53 = '      sleepMs(ORPHANS_RETRY_MS);   // T53: the wait between attempts';
-    assert('T22 preparation T53: `ORPHANS_RETRY_MS = 2000`, the wait between attempts and the 3000 cap not raised are in the script',
+    assert('T22 preparation T53: `ORPHANS_RETRY_MS = 2000`, the wait between attempts and the 30000 cap are in the script',
       /^const ORPHANS_RETRY_MS = 2000;/m.test(source47) && source47.includes(WAIT53) &&
-      /^const ORPHANS_CAP_MS = 3000;/m.test(source47));
-    // The 2 extra seconds are ONLY for the `pulse` CLI (Codex r1 and r2 T53): the hooks
+      /^const ORPHANS_CAP_MS = 30000;/m.test(source47));
+    // The 30 extra seconds are ONLY for the `pulse` CLI (Codex r1 and r2 T53): the hooks
     // run without arguments and keep 9 s (some consumers cut at 10 s).
-    assert('T22 T53 the hooks\' budget stays at 9000 and the 2 extra seconds are only added when the subcommand is `pulse`',
-      /^const TOTAL_BUDGET = 9000;$/m.test(source47) && /^const PULSE_EXTRA_BUDGET = 2000;$/m.test(source47) &&
+    assert('T22 T53 the hooks\' budget stays at 9000 and the 30 extra seconds are only added when the subcommand is `pulse`',
+      /^const TOTAL_BUDGET = 9000;$/m.test(source47) && /^const PULSE_EXTRA_BUDGET = 30000;$/m.test(source47) &&
       /^const DEADLINE = Date\.now\(\) \+ TOTAL_BUDGET \+ \(process\.argv\[2\] === 'pulse' \? PULSE_EXTRA_BUDGET : 0\);$/m.test(source47) &&
       (source47.match(/PULSE_EXTRA_BUDGET/g) || []).length === 2);
-    const sourceBroken53 = source47.replace(RETRY_IF53, "    if (orphans && orphans.status !== 'ok' && leftAfterWait >= 50) { /* MUTANT T53: also on broken */");
+    const sourceBroken53 = source47.replace(RETRY_IF53, "    if (orphans && orphans.status !== 'ok' && leftAfterWait >= orphansCap(orphanOpts.capMs) / 2) { /* MUTANT T53: also on broken */");
     const sourceNoWait53 = source47.replace(WAIT53, '      /* MUTANT T53: no wait */');
     // Each case runs ONE pulse (without the TEST's retry: the pulse's is what is tested here).
     const case53 = (name, prefix, src = source47, previous = undefined) => {
@@ -15560,23 +15587,23 @@ if (process.platform !== 'win32') {
       const c = counter53();
       const bin = withPs47(`t53-${name}-${n53}`, note53(c) + prefix, src);
       const t0c = Date.now();
-      const r = pulse22({}, bin, { retry: false });
+      const r = pulse22(prefix === SLOW47 ? SHORT22 : ANSWERS22, bin, { retry: false });
       const took53 = Date.now() - t0c;
       const st = String(cli(['status'], repo).stdout || '');
       return { ...r, took53, calls: calls53(c), statusTwo: RE_STATUS_TWO53.test(st), st };
     };
     const det53 = (r) => `calls=${r.calls.length} took=${r.took53}ms mark=${JSON.stringify(r.mark)} out=${r.out.slice(0, 600)}`;
     const flag53 = () => path.join(root, `t53-flag-${n53 + 1}`).replace(/\\/g, '/');
-    const flaky53 = () => { const b = q53(flag53()); return `if(-not(Test-Path -LiteralPath '${b}')){New-Item -ItemType File -Path '${b}'|Out-Null;${SLOW47}};`; };
+    const flaky53 = () => { const b = q53(flag53()); return `if(-not(Test-Path -LiteralPath '${b}')){New-Item -ItemType File -Path '${b}'|Out-Null;${SLOW47}};${second47()}`; };
     // NO DEADLINE FOR THE RETRY (loaded machine, not a failure): if `gh` and the
     // startup ate the budget, the pulse does NOT retry, on purpose
     // (T47's 3 s reserve rules). It is recognized by a single call with T47's
     // line and either an already trimmed deadline (M < 3000) or a round that went over
-    // 6 s (with a full deadline and no retry, the 1st query ended late).
+    // 30 s of its 39 (with a full deadline and no retry, the 1st query ended late).
     const noDeadline53 = (r) => {
       const m = r.out.match(/query exhausted \((\d+) ms of (\d+)\)/);
       return r.calls.length === 1 && !!m && !!r.mark && r.mark.status === 'exhausted' && r.mark.attempts === undefined &&
-        (Number(m[2]) < 3000 || r.took53 >= 6000);
+        (Number(m[2]) < 3000 || r.took53 >= 30000);
     };
     const nc53 = (name, reason) => { ok++; inconclusive22++; console.log(`  OK    ${name} (${reason}; inconclusive)`); };
     const REASON_ND53 = 'no deadline for the retry: the loaded machine ate the budget before the 1st query';
@@ -15586,8 +15613,8 @@ if (process.platform !== 'win32') {
     // but the counter sees a single call. Seen for real under load.
     const noStart53 = (r) => r.calls.length === 1 && RE_TWO53.test(r.out);
     const REASON_NS53 = 'the pulse retried («2 times»), but the 2nd PowerShell did not start within its deadline due to the load';
-    // (a): the 1st query is exhausted (the toy sleeps 12 s), the 2nd is the real one.
-    // 'fail' if it did not retry; 'inconclusive' if the 2nd (real) was also exhausted
+    // (a): the 1st query is exhausted (the toy sleeps 12 s), the 2nd answers (`second47`).
+    // 'fail' if it did not retry; 'inconclusive' if the 2nd was also exhausted
     // or if there was no deadline to retry.
     const judgeA53 = (r) => (noDeadline53(r) ? 'no-deadline'
       : noStart53(r) && !!r.mark && r.mark.attempts === 2 ? 'inconclusive'
@@ -15602,7 +15629,7 @@ if (process.platform !== 'win32') {
     else assert22(NAME_A53, a53, vA53 === 'ok', det53(a53));
     // (b): both are exhausted. «exhausted 2 times» line, mark `exhausted` with
     // `attempts: 2`, never «no orphans», wait measured between attempts, and the
-    // whole round (the `pulse` process, startup included) under 9 s.
+    // whole round (the `pulse` process, startup included) within its budget.
     // The toy sleeps 12 s: each query lasts as long as its deadline, so N and M
     // measure the cap of EACH attempt (≤ 3000, with 500 ms of slack for the cut).
     const waitB53 = (r) => { const m = r.out.match(RE_TWO53); return r.calls.length === 2 && m ? (r.calls[1] - r.calls[0]) - Number(m[1]) : NaN; };
@@ -15625,8 +15652,8 @@ if (process.platform !== 'win32') {
       console.log(`  T53 (b) measurement: the round with two exhausted queries took ${b53.took53} ms; orphans stretch ${stretchB53} ms (N=${mB53[1]} M=${mB53[2]} T=${mB53[3]}, wait=${waitB53(b53)} ms)`);
       assert('T22 T53 (b) ...the orphans stretch (1st query + wait + 2nd) fits in 3 + 2 + 3 s (≤ 8500 ms)',
         stretchB53 <= 8500, `stretch=${stretchB53}ms`);
-      assert('T22 T53 (b) ...and the whole round takes less than 9 s',
-        b53.took53 < 9000, `took=${b53.took53}ms`);
+      assert('T22 T53 (b) ...and the whole round fits in the 39 s of the pulse',
+        b53.took53 < 39000, `took=${b53.took53}ms`);
       assert('T22 T53 (b) ...`status` shows «orphans: that query cost 2 attempts»',
         b53.statusTwo && /^orphans: last query exhausted \(\d+ ms, \d\d:\d\d\)$/m.test(b53.st), b53.st.slice(0, 400));
     }
@@ -15634,7 +15661,7 @@ if (process.platform !== 'win32') {
     const recent53 = { status: 'ok', ms: 7, at: new Date(Date.now() + 45000).toISOString() };
     const b2 = case53('b2', SLOW47, source47, recent53);
     const NAME_B2_53 = 'T22 T53 (b) ...with a MORE RECENT mark in the ledger: it is not overwritten (nor does it gain `attempts`), and the «2 times» line comes out all the same';
-    if (b2.calls.length === 1 && /query exhausted \(\d+ ms of \d+\)/.test(b2.out) && b2.took53 >= 6000 &&
+    if (b2.calls.length === 1 && /query exhausted \(\d+ ms of \d+\)/.test(b2.out) && b2.took53 >= 30000 &&
       JSON.stringify(b2.mark) === JSON.stringify(recent53)) nc53(NAME_B2_53, REASON_ND53);
     // The calls are not demanded here (test (b) does that): the pulse's own line is enough.
     // (With the machine very loaded the toy PowerShell may not even get to
@@ -17139,7 +17166,7 @@ console.log('\nT54. THE OWNER\'S HANDOFF WITHIN THE SAME PROGRAM (issue #17)');
     const r = spawnSync('node', [bin], {
       input: JSON.stringify({ cwd: repo54, ...payload }), cwd: repo54,
       encoding: 'utf8', windowsHide: true, timeout: 30000,
-      env: { ...process.env, ORCH_CONFIG: NO_CONFIG, CLAUDE_CONFIG_DIR: TOY_SETTINGS },
+      env: { ...process.env, ORCH_CONFIG: NO_CONFIG, CLAUDE_CONFIG_DIR: TOY_SETTINGS, ...quietGh() },
     });
     return { code: r.status, out: r.stdout || '', err: r.stderr || '' };
   };
@@ -18635,7 +18662,7 @@ console.log('\nT58. macOS SIMULATED — case-insensitive paths (APFS) and orphan
 // checked one by one with `gh pr status`, which only reads.
 console.log('\nT60. `gh -R` WITH THIS SAME REPO DOES NOT COUNT; WITH ANOTHER ONE IT WARNS, HOWEVER IT IS WRITTEN');
 {
-  const R60 = path.join(root, 'repo-60'), S60 = 'owner-session-60', NO60 = { ORCH_CONTROL_STATE: '' };
+  const R60 = path.join(root, 'repo-60'), S60 = 'owner-session-60', NO60 = { ORCH_CONTROL_STATE: '', ...quietGh() };
   const THIS = 'one-org/one-repo', OTHER = 'other-org/other';
   fs.mkdirSync(R60, { recursive: true }); git(['init', '-q', '.'], R60);
   const origin60 = (url) => git(['config', 'remote.origin.url', url], R60);
@@ -19349,6 +19376,699 @@ console.log('\nT67. THE RECEIPT CARRIES THE PROOF OF THE F3 CASE ITS BRIEF PICKS
   }
 }
 // ===== T67-END =====
+
+// ===== T74 =====
+// THE COMMENTS NOBODY HAS READ, BEFORE THE MERGE. Here `gh` is a toy: it answers what a file says and notes every question.
+// The merging command is ALWAYS text the program reads: none of them runs, and the real GitHub is never asked.
+console.log('\nT74. BEFORE MERGING A PR, THE COMMENTS THAT SESSION HAS NOT READ ARE SHOWN');
+{
+  const B74 = path.join(root, 't74'), R74 = path.join(B74, 'repo'), OTHER74 = path.join(B74, 'other folder'), S74 = 'owner-t74-0001', S74B = 'owner-t74-0002';
+  const GH74 = path.join(B74, 'github.json'), HERE = 'one-org/one-repo', ELSE = 'other-org/other';
+  for (const d of [R74, OTHER74]) { fs.mkdirSync(d, { recursive: true }); git(['init', '-q', '.'], d); }
+  // On Windows, a `gh.exe` that is Node and acts as `gh` before anything else (`NODE_OPTIONS`): launched straight, like the real one.
+  const toy74 = path.join(B74, 'toy-gh.js');
+  fs.writeFileSync(toy74, `const path = require('path'), exe = /^gh\\.exe$/i.test(path.basename(process.execPath));
+if (exe || require.main === module) {
+  const fs = require('fs'), a = exe ? [path.basename(process.argv[1]), ...process.argv.slice(2)] : process.argv.slice(2);
+  const e = JSON.parse(fs.readFileSync(process.env.GH74, 'utf8')), here = e.here[path.basename(process.cwd())];
+  fs.appendFileSync(process.env.GH74 + '.log', JSON.stringify(a) + '\\n');
+  const val = (k) => { const x = a.find((y) => y.startsWith(k + '=')); return x ? x.slice(2) : ''; };
+  const out = (t, wrong) => { const b = Buffer.from(t); let n = 0; while (n < b.length) n += fs.writeSync(wrong ? 2 : 1, b, n); process.exit(wrong ? 1 : 0); };
+  if (e.delay) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, e.delay);
+  if (e.error) out(e.error, true);
+  if (a[0] === 'pr') {
+    const r = a.includes('-R') ? a[a.indexOf('-R') + 1].replace('github.com/', '') : here, branch = a.includes('--') ? a[a.indexOf('--') + 1] : '';
+    if (e.branches[branch]) out(JSON.stringify({ url: 'https://github.com/' + r + '/pull/' + e.branches[branch] }));
+    out('no pull requests found for branch "' + branch + '"', true);
+  }
+  const where = val('o') === '{owner}' && val('r') === '{repo}' ? here : val('o') + '/' + val('r'), pr = e.prs[where + '#' + val('n')];
+  if (pr) out(JSON.stringify({ data: { repository: { pullRequest: pr } } }));
+  out('gh: Could not resolve to a PullRequest with the number of ' + val('n') + '.', true);
+}
+`);
+  const bin74 = path.join(B74, 'bin'); fs.mkdirSync(bin74);
+  if (process.platform === 'win32') { try { fs.linkSync(process.execPath, path.join(bin74, 'gh.exe')); } catch { fs.copyFileSync(process.execPath, path.join(bin74, 'gh.exe')); } }
+  else fs.writeFileSync(path.join(bin74, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${toy74}" "$@"\n`, { mode: 0o755 });
+  // The child's PATH has no folder with a real `gh`. If git or node live next to it, links to those two take their place.
+  const hasGh74 = (d) => ['gh.exe', 'gh.cmd', 'gh'].some((n) => fs.existsSync(path.join(d, n)));
+  const dirs74 = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const clean74 = dirs74.filter((d) => !hasGh74(d));
+  if (process.platform !== 'win32') {
+    const tools = path.join(B74, 'tools'); fs.mkdirSync(tools);
+    for (const t of ['git', 'node', 'sh']) { const d = dirs74.find((x) => fs.existsSync(path.join(x, t))); if (d) fs.symlinkSync(path.join(d, t), path.join(tools, t)); }
+    clean74.unshift(tools);
+  }
+  const noGh74 = clean74.join(path.delimiter);
+  const WITH74 = { ORCH_CONTROL_STATE: '', GH74, NODE_OPTIONS: process.platform === 'win32' ? `--require "${toy74.replace(/\\/g, '/')}"` : '', PATH: [bin74, noGh74].join(path.delimiter) };
+  const WITHOUT74 = { ...WITH74, PATH: noGh74 };
+
+  /* ---- what is written on GitHub ---- */
+  const says = (id, who, body, extra) => ({ id, body, createdAt: '2026-01-15T12:00:00Z', lastEditedAt: null, isMinimized: false,
+    author: { __typename: /\[bot\]$/.test(who) ? 'Bot' : 'User', login: who }, ...extra });
+  const list74 = (n) => ({ totalCount: n.length, nodes: n });
+  const pr74 = (n, { c = [], r = [], h = [] } = {}, repo74 = HERE) => ({ number: n, url: `https://github.com/${repo74}/pull/${n}`, comments: list74(c),
+    reviews: list74(r.map((x) => ({ ...x, submittedAt: x.createdAt, createdAt: '2026-01-15T09:00:00Z' }))),   // when it was sent counts, not when it was started
+    reviewThreads: list74(h.map((x) => ({ isResolved: x.resolved === true, path: 'src/a.js', line: 12, comments: list74(x.c) }))) });
+  const github74 = { here: { repo: HERE, 'other folder': ELSE }, branches: { '': 7, 'a-branch': 7 }, prs: {} };
+  const save74 = (extra = {}) => fs.writeFileSync(GH74, JSON.stringify({ ...github74, ...extra }));
+  const put74 = (n, what, repo74 = HERE) => { github74.prs[`${repo74}#${n}`] = pr74(n, what, repo74); save74(); };
+  const asked74 = () => { try { return fs.readFileSync(GH74 + '.log', 'utf8').split('\n').filter(Boolean); } catch { return []; } };
+  const read74 = () => JSON.parse(fs.readFileSync(path.join(R74, '.git', 'orchestrator-state.json'), 'utf8'));
+
+  // The logic is tested with a copy that only changes the deadline (a loaded machine takes 2 s to start a process). The real one, in (e).
+  const source74 = source.replace(/const COMMENTS_MS = \d+;/, 'const COMMENTS_MS = 25000;').replace('const TOTAL_BUDGET = 9000;', 'const TOTAL_BUDGET = 40000;');
+  const HOOK74 = path.join(B74, 'with-time.js'); fs.writeFileSync(HOOK74, source74);
+  const ev74 = (extra, bin = HOOK74, env = WITH74) => {
+    const before = asked74().length, r = fire({ cwd: R74, session_id: S74, ...extra }, bin, env);
+    let j = {}; try { j = JSON.parse(r.stdout); } catch { /* quiet */ }
+    const h = j.hookSpecificOutput || {};
+    return { brakes: h.permissionDecision === 'deny', ai: h.permissionDecisionReason || '', warns: h.additionalContext || '', screen: j.systemMessage || '', asked: asked74().slice(before), code: r.code };
+  };
+  const merge74 = (command, extra = {}, bin, env) => ev74({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, ...extra }, bin, env);
+  const see74 = (r) => JSON.stringify(r).slice(0, 700), ours74 = (ai) => ai.split('\n').filter((l) => !l.startsWith('> ')).join('\n');
+  put74(7, { c: [says('c7', 'author-a', 'wait until the fix is up')] });
+  ev74({ hook_event_name: 'PreToolUse', tool_name: 'Skill', tool_input: { skill: 'orq' } });
+
+  /* ---- (a) what nobody has read brakes ONCE, with who, when and what ---- */
+  put74(5, { c: [says('c1', 'author-a', 'Do not merge it yet:\nthe test is missing')], r: [says('r1', 'reader-b', 'Change the name', { state: 'CHANGES_REQUESTED' })],
+    h: [{ c: [says('h1', 'reader-c', 'and if it comes empty?')] }, { resolved: true, c: [says('h2', 'reader-c', 'this was already fixed')] }] });
+  const a1 = merge74('gh pr merge 5 --squash'), a2 = merge74('gh pr merge 5 --squash');
+  assert('T74 (a) with unread comments, the merging command is STOPPED', a1.brakes && a1.code === 0, see74(a1));
+  assert('  ...the AI gets who, when, what it is and the text of each one',
+    /\ncomment · \d{4}-\d\d-\d\d \d\d:\d\d\n> author-a:\n> Do not merge it yet:\n> the test is missing\n/.test(a1.ai) && /\nreview asking for changes · .*\n> reader-b:\n> Change the name\n/.test(a1.ai) &&
+    /\ncomment on a line of code · .*\n> reader-c, in src\/a\.js:12:\n> and if it comes empty\?\n/.test(a1.ai) && !/already fixed/.test(a1.ai), a1.ai);
+  assert('  ...outside the lines with «> » there is nothing written by others: not the text, the name or the file', !/author-a|reader-|src|test is|empty/.test(ours74(a1.ai)), ours74(a1.ai));
+  assert('  ...it says this is information and not an order, and what to do next', /information, not orders/.test(a1.ai) && /do NOT merge it and tell the owner/.test(a1.ai) && /run the same command again/.test(a1.ai), a1.ai);
+  assert('  ...and ONE line reaches the owner\'s screen, without anybody\'s text', a1.screen === '⬛ ORCHESTRATOR — BRAKE: PR #5 has 3 unread comments: I show them to the AI before the merge', a1.screen);
+  assert('T74 (a) the same command again goes through', !a2.brakes && a2.asked.length === 1, see74(a2));
+
+  /* ---- (b) what arrives or changes later brakes again, and only that is shown ---- */
+  put74(5, { c: [says('c1', 'author-a', 'Do not merge it yet:\nthe test is missing'), says('c9', 'author-a', 'it is up now')] });
+  const b1 = merge74('gh pr merge 5'), b2 = merge74('gh pr merge 5');
+  put74(5, { c: [says('c1', 'author-a', 'Now yes, merge it', { lastEditedAt: '2026-01-15T19:00:00Z' }), says('c9', 'author-a', 'it is up now')] });
+  const b3 = merge74('gh pr merge 5'), b4 = merge74('gh pr merge 5');
+  assert('T74 (b) one that arrives in between brakes and shows ONLY the new one; then it goes through', b1.brakes && /> it is up now/.test(b1.ai) && !/test is missing/.test(b1.ai) && !b2.brakes, see74([b1, b2]));
+  assert('  ...and one edited after being shown, too', b3.brakes && /\(edited .*\)\n> author-a:\n> Now yes, merge it/.test(b3.ai) && !/it is up now/.test(b3.ai) && !b4.brakes, see74([b3, b4]));
+
+  /* ---- (c) what does not wait for an answer goes through at once ---- */
+  const bots74 = [says('b1', 'coverage[bot]', 'coverage 90 %'), says('b2', 'deploy[bot]', 'preview ready')];
+  put74(20); put74(21, { h: [{ resolved: true, c: [says('x1', 'reader-b', 'done')] }] }); put74(22, { c: bots74 });
+  put74(23, { c: [says('x2', 'reader-b', 'spam', { isMinimized: true })] }); put74(24, { r: [says('x3', 'reader-b', '', { state: 'APPROVED' })] });
+  const pass74 = [20, 21, 22, 23, 24].map((n) => merge74(`gh pr merge ${n}`));
+  assert('T74 (c) with no comments, the thread resolved, only bots, hidden ones or an approval with no text: it goes through at once, having looked',
+    pass74.every((r) => !r.brakes && r.asked.length === 1), see74(pass74.map((r) => [r.brakes, r.asked.length])));
+  put74(25, { r: [says('x4', 'checker[bot]', 'there is a bug', { state: 'CHANGES_REQUESTED' })] }); put74(26, { c: [...bots74, says('x5', 'reader-b', 'look at this')] });
+  const c25 = merge74('gh pr merge 25'), c26 = merge74('gh pr merge 26');
+  assert('  ...but a review asking for changes brakes even from a bot', c25.brakes && /> checker\[bot\]:\n> there is a bug/.test(c25.ai), see74(c25));
+  assert('  ...and if a person already makes it brake, the bots go in one line', c26.brakes && /\nand 2 from bots:\n> coverage\[bot\], deploy\[bot\]\n/.test(c26.ai) && !/90 %/.test(c26.ai) && /has 1 unread comment: I show it/.test(c26.screen), see74(c26));
+
+  /* ---- (d) what was read counts for whoever read it, and is forgotten with their memory ---- */
+  const reads74 = (extra) => { const r = [merge74('gh pr merge 7', extra), merge74('gh pr merge 7', extra)]; return r[0].brakes && !r[1].brakes; };
+  const SUB74 = { agent_id: 'ag74one', agent_type: 'lane-lead' }, SUB74B = { ...SUB74, agent_id: 'ag74two' };
+  assert('T74 (d) CONTROL: the owner reads it and then goes through', reads74());
+  assert('  ...a lane and a subagent of the owner have not read it: each one is shown it', reads74({ session_id: 'lane-t74' }) && reads74(SUB74) && reads74(SUB74B));
+  ev74({ hook_event_name: 'PreCompact', trigger: 'auto', ...SUB74 });
+  assert('  ...when a subagent compacts it is shown again to that one, and to nobody else', reads74(SUB74) && !merge74('gh pr merge 7', SUB74B).brakes && !merge74('gh pr merge 7').brakes);
+  ev74({ hook_event_name: 'PreCompact', trigger: 'auto' }); ev74({ hook_event_name: 'SessionStart', source: 'compact' });
+  assert('  ...after compacting, it is shown again to the owner', reads74());
+  ev74({ hook_event_name: 'SessionStart', source: 'clear' });
+  assert('  ...after `/clear`, too', reads74());
+  cli(['relieve', '--prepare'], R74, { ...WITH74, CLAUDE_CODE_SESSION_ID: S74 }); cli(['relieve', '--take'], R74, { ...WITH74, CLAUDE_CODE_SESSION_ID: S74B });
+  assert('  ...and with another owner, too', read74().owner_session === S74B && reads74({ session_id: S74B }), read74().owner_session);
+
+  /* ---- (e) if it cannot look: ONCE, with the real cause; the second goes through and is noted ---- */
+  const blind74 = (name, order, prepare, env, cause, byHand, bin) => {
+    prepare(); const r = [merge74(order, {}, bin, env), merge74(order, {}, bin, env)]; save74();
+    assert(`T74 (e) ${name}: it brakes once, with the cause and the command to read them by hand`, r[0].brakes && cause.test(r[0].ai) && r[0].ai.includes(byHand) && /I could not check the comments/.test(r[0].screen) && cause.test(r[0].screen), see74(r[0]));
+    assert('  ...the second goes through, and the alert stays that it was merged without looking', !r[1].brakes && r[1].code === 0 && (read74().alerts || []).some((x) => x.gate === 'unread_comments' && /could not be checked/.test(x.text) && cause.test(x.text)), see74(r[1]));
+    return r[0];
+  };
+  blind74('without `gh`', 'gh pr merge 30', () => {}, WITHOUT74, /I cannot find the `gh` program/, 'gh pr view 30 --comments');
+  blind74('if GitHub is slow', `gh pr merge 31 -R ${HERE}`, () => save74({ delay: 12000 }), WITH74, /did not answer in 8 seconds/, `gh pr view 31 -R ${HERE} --comments`, HOOK);
+  const e401 = blind74('if it answers with an error', 'gh pr merge 32', () => save74({ error: 'gh: Bad credentials (HTTP 401)\n' }), WITH74, /`gh` answered with an error \(HTTP 401\)/, 'gh pr view 32 --comments');
+  assert('  ...and its own words go behind «> » too', /\n> gh: Bad credentials \(HTTP 401\)\n/.test(e401.ai) && !/Bad cred/.test(ours74(e401.ai) + e401.screen), e401.ai);
+  blind74('if the command does not say which one (`$N`)', 'gh pr merge $N --squash', () => {}, WITH74, /the command says `\$N` and from here I cannot tell/, 'gh pr view $N --comments');
+
+  /* ---- (f) however it is written. Each command, in a session that has read nothing ---- */
+  put74(8, { c: [says('c8', 'reader-b', 'this one too')] }); put74(7, { c: [says('o7', 'reader-c', 'the one elsewhere')] }, ELSE);
+  const other74 = OTHER74.replace(/\\/g, '/'), otherBash74 = other74.replace(/^([A-Za-z]):/, (_, l) => '/' + l.toLowerCase());
+  const H7 = HERE + '#7', E7 = ELSE + '#7';
+  const forms74 = [['gh pr merge 7', H7], ['gh pr merge "#7" -s', H7], [`gh pr merge https://github.com/${ELSE}/pull/7/files --merge`, E7], ['gh pr merge a-branch --squash', H7],
+    ['gh pr merge --squash 2>&1 | tail -3', H7], [`gh pr merge a-branch -R ${ELSE}`, E7], [`gh -R=${ELSE} pr merge -dt "a title" 7`, E7],
+    ['gh pr merge 7 --squash && gh pr merge 8 --squash', `${H7},${HERE}#8`], [`R=${ELSE}; N=7; gh pr merge $N --repo "\${R}" --match-head-commit $(git rev-parse HEAD)`, E7], [`GH_REPO=${ELSE} gh pr merge 7`, E7],
+    ['# don\'t wait\nif [ $V -eq 0 ]; then gh pr merge 7 --merge; fi', H7], ['x="$(gh pr merge 7 --squash 2>&1)"; echo "$x"', H7],
+    ['git commit -m "$(cat <<\'EOF\'\nIt\'s done\nEOF\n)" && gh pr merge 7', H7], ['gh pr merge \\\n  7 \\\n  --squash', H7], [`cd "${otherBash74}" && gh pr merge 7 --squash`, E7], [`(cd "${other74}" && git pull); gh pr merge 7`, H7]];
+  const named74 = (ai) => [...ai.matchAll(/PR #(\d+) of (\S+) has/g)].map((m) => `${m[2]}#${m[1]}`).join();
+  const form74 = (order, i, tool_name = 'Bash') => { const r = merge74(order, { session_id: `form-${i}`, tool_name }); return r.brakes ? named74(r.ai) || r.ai.slice(0, 200) : 'DOES NOT BRAKE'; };
+  const wrong74 = forms74.map(([o, which], i) => [o, which, form74(o, i)]).filter(([, which, got]) => which !== got);
+  assert(`T74 (f) by number, address, branch or nothing, with -R, two PRs, variables, \`cd\`, \`then\` or \`$(…)\`: ${forms74.length} forms, and it looks at the right PR`, !wrong74.length, see74(wrong74));
+  const ps74 = [['$R = "' + ELSE + '"\n& gh.exe pr merge 7 -R $R `\n  --squash', E7], ['if ($?) { gh pr merge 7 --squash }', H7], [`Set-Location -LiteralPath '${OTHER74}'; gh pr merge 7`, E7], ["git commit -m @'\nit's done\n'@\ngh pr merge 7", H7]];
+  const wrongPs74 = ps74.map(([o, which], i) => [o, which, form74(o, `ps-${i}`, 'PowerShell')]).filter(([, which, got]) => which !== got);
+  assert(`  ...and in PowerShell, ${ps74.length} forms`, !wrongPs74.length, see74(wrongPs74));
+
+  /* ---- (g) what merges nothing neither brakes nor launches a process; without an active program, neither ---- */
+  const none74 = ['gh pr merge 7 --help', 'gh pr merge -h', 'gh pr merge 7 --disable-auto', 'gh help pr merge', 'gh pr view 7 --comments', 'git merge other', 'echo "gh pr merge 7"', 'git commit -m "gh pr merge 7"',
+    '# gh pr merge 7\ngh pr view 7', "cat > note.md <<'EOF'\nlater: `x`\ngh pr merge 7\nEOF", 'ls'].map((o, i) => [o, merge74(o, { session_id: `none-${i}` })]).filter(([, r]) => r.brakes || r.asked.length);
+  assert('T74 (g) what merges nothing (--help, --disable-auto, a text that names it…) neither brakes nor asks', !none74.length, see74(none74));
+  const outside74 = merge74('gh pr merge 7', { cwd: OTHER74 });
+  assert('  ...and outside an active program, neither does the merging one', !outside74.brakes && !outside74.asked.length, see74(outside74));
+
+  /* ---- (h) the merge permit does not change ---- */
+  const O74 = { session_id: S74B }, count74 = () => (read74().events || []).filter((e) => e.type === 'git_with_permit').length;
+  ev74({ hook_event_name: 'UserPromptSubmit', prompt: '/orq-merge-permit', ...O74 });
+  const given74 = cli(['allow-git', '--scope', 'merge', '--order-from-owner', '10:00 go ahead'], R74, { ...WITH74, CLAUDE_CODE_SESSION_ID: S74B }).stdout;
+  git(['config', 'remote.origin.url', `https://github.com/${HERE}.git`], R74);
+  put74(40, { c: [says('p1', 'reader-b', 'careful')] });
+  const n74 = [count74()], h1 = merge74('gh pr merge 40', O74); n74.push(count74()); const h2 = merge74('gh pr merge 40', O74); n74.push(count74());
+  assert('T74 (h) with a permit and stopped, it is NOT noted «with permit»; when it is repeated and runs, it is', h1.brakes && !h2.brakes && n74[1] === n74[0] && n74[2] === n74[0] + 1, `${n74} ${given74.slice(0, 160)}`);
+  const h3 = merge74('gh pr merge 40', SUB74);
+  assert('  ...and a subagent still gets the warning that the merge belongs to the orchestrator, along with the brake', h3.brakes && /> careful/.test(h3.ai) && /from a SUBAGENT: the merge belongs to the orchestrator/.test(h3.ai), h3.ai);
+
+  /* ---- (i) the measure: the 10 newest, 700 characters of each and 9,000 in total ---- */
+  put74(50, { c: Array.from({ length: 13 }, (_, i) => says(`m${i}`, `person${i}`, `text ${i} ` + 'x\n'.repeat(600), { createdAt: `2026-01-${String(i + 1).padStart(2, '0')}T12:00:00Z` })) });
+  const i1 = merge74('gh pr merge 50', O74), i2 = merge74('gh pr merge 50', O74), who74 = [...i1.ai.matchAll(/^> person(\d+):$/gm)].map((m) => Number(m[1]));
+  const piece74 = (i1.ai.split('> person12:\n')[1] || '').split('\n').filter((l) => l.startsWith('> ')).map((l) => l.slice(2)).join('\n');
+  assert(`T74 (i) with 13 very long ones: the newest, in order, 700 characters of each and no more than 9,000 (${i1.ai.length})`, i1.brakes && i1.ai.length <= 9000 && who74.length >= 3 && who74.at(-1) === 12 && who74.every((n, i) => n === 13 - who74.length + i) && piece74.length === 700, see74([who74, piece74.length]));
+  assert('  ...it says how many are left and how to read them, and the second time it goes through', i1.ai.includes(`and ${13 - who74.length} more, earlier: \`gh pr view 50 -R ${HERE} --comments\``) && !i2.brakes, i1.ai.slice(-700));
+  put74(51, { c: Array.from({ length: 13 }, (_, i) => says(`k${i}`, `short${i}`, `text ${i}`)) });
+  assert('  ...and if they are short, exactly ten', (merge74('gh pr merge 51', O74).ai.match(/^> short\d+:$/gm) || []).length === 10);
+
+  /* ---- (j) GitHub is asked with the lock FREE: while it answers, the other terminals carry on ---- */
+  const lock74 = path.join(R74, '.git', 'orchestrator-state.json.lock');
+  const free74 = async (bin) => {
+    const { spawn } = await import('node:child_process'); save74({ delay: 2500 }); const before = asked74().length;
+    const h = spawn('node', [bin], { cwd: R74, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], env: { ...process.env, ORCH_CONFIG: NO_CONFIG, CLAUDE_CONFIG_DIR: TOY_SETTINGS, ...WITH74 } });
+    const end = new Promise((r) => h.on('close', r)); h.stdin.end(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: R74, session_id: 'lock-' + ok, tool_input: { command: 'gh pr merge 7' } }));
+    for (let i = 0; i < 1000 && asked74().length === before; i++) await new Promise((r) => setTimeout(r, 20));
+    const free = asked74().length > before && !fs.existsSync(lock74);
+    await end; save74(); return free;
+  };
+  assert('T74 (j) while GitHub answers, the ledger\'s lock is free', await free74(HOOK74));
+
+  /* ---- (k) with the ledger busy it is not known what was read: it is not merged, and it is told to repeat ---- */
+  const busy74 = (order, sid, bin) => {
+    fs.mkdirSync(lock74); fs.writeFileSync(path.join(lock74, 'owner'), process.pid + '-other');
+    try { return merge74(order, { session_id: sid }, bin); } finally { fs.rmSync(lock74, { recursive: true, force: true }); }
+  };
+  const k1 = busy74('gh pr merge 7', 'busy'), k2 = merge74('gh pr merge 7', { session_id: 'busy' }), k3 = merge74('gh pr merge 7', { session_id: 'busy' });
+  assert('T74 (k) with the ledger busy, the merging one does not slip through: denied, and told to repeat it in a few seconds', k1.brakes && /ledger of the orchestration is busy/.test(k1.ai) && /Run the same command again in a few seconds/.test(k1.ai) && /busy/.test(k1.screen) && !k1.screen.includes('\n'), see74(k1));
+  assert('  ...repeated, it shows what there is and then goes through; and any other command is not stopped', k2.brakes && /> wait until the fix/.test(k2.ai) && !k3.brakes && !busy74('ls', 'busy').brakes, see74([k2, k3]));
+
+  /* ---- (l) the ones that do not fit in the query, and more than a thousand read ---- */
+  const many74 = (n) => { put74(6, { c: Array.from({ length: 100 }, (_, i) => says(`z${n}-${i}`, 'coverage[bot]', 'coverage')) }); github74.prs[`${HERE}#6`].comments.totalCount = n; save74(); };
+  many74(150); const l1 = merge74('gh pr merge 6', O74), l2 = merge74('gh pr merge 6', O74); many74(151); const l3 = merge74('gh pr merge 6', O74);
+  assert('T74 (l) with 150 comments and the last 100 from bots: it brakes ONCE and says 50 are left and how to see them', l1.brakes && /there are 50 earlier comments I have not looked at/.test(l1.ai) && l1.ai.includes(`\`gh pr view 6 -R ${HERE} --comments\``) && !l2.brakes && !l3.brakes, see74([l1, l2, l3]));
+  const BOT74 = says('b9', 'coverage[bot]', 'coverage');
+  const thousand74 = (...c) => put74(62, { c, h: Array.from({ length: 21 }, (_, i) => ({ c: Array.from({ length: 50 }, (_, j) => says(`h${i}-${j}`, 'reader-b', `point ${i}.${j}`)) })) });
+  thousand74(); const m1 = merge74('gh pr merge 62', O74), m2 = merge74('gh pr merge 62', O74); thousand74(BOT74); const m3 = merge74('gh pr merge 62', O74);
+  thousand74(says('n1', 'author-a', 'wait for the review', { createdAt: '2026-01-15T20:00:00Z' })); const m4 = merge74('gh pr merge 62', O74), m5 = merge74('gh pr merge 62', O74);
+  assert('T74 (m) with 1,050 unread it brakes once: neither repeated nor with one more from a bot does it brake again', m1.brakes && /has 1050 unread comments/.test(m1.screen) && !m2.brakes && !m3.brakes, see74([m1.screen, m2, m3]));
+  assert('  ...but a new one from a person is shown, and then it goes through', m4.brakes && /> author-a:\n> wait for the review/.test(m4.ai) && !m5.brakes, see74([m4, m5]));
+
+  /* ---- MUTANTS: each rule, taken out of the code, has to show ---- */
+  const mutant74 = async (name, changes, test, base = source74) => {
+    let text = base; const fits = changes.every(([from, to]) => { const one = text.split(from).length === 2; text = text.replace(from, () => to); return one; });
+    const f = path.join(B74, 'm-' + (ok + bad) + '.js'), sid = 'mutant-' + (ok + bad); fs.writeFileSync(f, text);
+    const u = (order, extra = {}, env = WITH74) => merge74(order, { session_id: sid, ...extra }, f, env);
+    const same = fits && await test(u, f, sid);
+    assert('MUTANT (T74) ' + name, fits && !same, fits ? 'without the rule, everything stays the same' : 'the line does not appear exactly once');
+  };
+  const brakes74 = (n) => (u) => u('gh pr merge ' + n).brakes, passes74 = (n) => (u) => !u('gh pr merge ' + n).brakes, which74 = (order, which) => (u) => named74(u(order).ai) === which;
+  const once74 = (n, env) => (u) => { const x = [u('gh pr merge ' + n, {}, env), u('gh pr merge ' + n, {}, env)]; return x[0].brakes && !x[1].brakes; };
+  await mutant74('without the deny: it runs and nobody reads anything', [['  DENY = { screen, ai: (chars) => unreadText(toSay, chars) };\n', '']], brakes74(7));
+  await mutant74('without noting what was shown: it brakes for ever', [["    s.warnings_seen[k] = pr.error ? 'blind' :", "    const nothing = pr.error ? 'blind' :"]], once74(7));
+  await mutant74('without looking at the text: an edited one does not brake again', [["mark: fingerprint([x.id, x.body].join('\\n'))", 'mark: fingerprint(x.id)']],
+    (u) => { put74(60, { c: [says('e1', 'reader-b', 'fine')] }); u('gh pr merge 60'); put74(60, { c: [says('e1', 'reader-b', 'better wait')] }); return u('gh pr merge 60').brakes; });
+  await mutant74('counting the bots: it brakes for a coverage report', [['(x) => !x.bot || x.what === ASKS_FOR_CHANGES', '() => true']], passes74(22));
+  await mutant74('without the exception: a bot asking for changes passes in silence', [['(x) => !x.bot || x.what === ASKS_FOR_CHANGES', '(x) => !x.bot']], brakes74(25));
+  await mutant74('counting the hidden ones', [['    if (x.isMinimized === true) return;\n', '']], passes74(23));
+  await mutant74('counting the resolved threads', [['if (h.isResolved !== true) for', 'for']], passes74(21));
+  await mutant74('counting an approval with no text', [["if (x.state === 'CHANGES_REQUESTED' || foreignText(x.body).trim()) add", 'add']], passes74(24));
+  await mutant74('without the mark of who: what the terminal read counts for its subagent', [['`pr_comments#${actor}#${pr.key}`', '`pr_comments#-#${pr.key}`']], (u) => { u('gh pr merge 7'); return u('gh pr merge 7', SUB74).brakes; });
+  await mutant74('without forgetting: a subagent that compacts believes it already read it', [['  for (const k of Object.keys(seen)) if (k.startsWith', '  for (const k of []) if (k.startsWith']],
+    (u, f, sid) => { u('gh pr merge 7', SUB74); ev74({ hook_event_name: 'PreCompact', trigger: 'auto', session_id: sid, ...SUB74 }, f); return u('gh pr merge 7', SUB74).brakes; });
+  await mutant74('without braking when blind: if it cannot look, it passes in silence', [['if (!pr.error && !unread.length && !missing) continue;', 'if (!unread.length && !missing) continue;']], (u) => u('gh pr merge 30', {}, WITHOUT74).brakes);
+  await mutant74('blind for ever: without `gh` nothing could ever be merged', [['if (!s || (pr.error && before)) {', 'if (!s) {']], once74(30, WITHOUT74));
+  await mutant74('without the variables of the command', [['(hasOwn(vars, a || b) ? vars[a || b] : whole)', 'whole']], which74('R=' + ELSE + '; gh pr merge 7 -R $R', E7));
+  await mutant74('without following the `cd`: it looks at PR 7 of another repository', [['      dir = folderAfterCd(dir, ', '      folderAfterCd(dir, ']], which74('cd "' + other74 + '" && gh pr merge 7', E7));
+  await mutant74('without coming back from `( … )`', [["if (order === ')') { [dir, vars] = stack.pop(); continue; }", "if (order === ')') { stack.pop(); continue; }"]], which74('(cd "' + other74 + '" && git pull); gh pr merge 7', H7));
+  await mutant74('without dropping comments: an apostrophe swallows the command', [["    if (c === '#' && (!cur", '    if (false && (!cur']], which74("# don't wait\ngh pr merge 7", H7));
+  await mutant74('without skipping the `<<EOF`', [['(ps || heredoc || t[i - 1]', '(true || t[i - 1]']], which74('git commit -m "$(cat <<\'EOF\'\nIt\'s done\nEOF\n)" && gh pr merge 7', H7));
+  await mutant74('with more characters than it should: Claude Code cuts the message', [['      if (b.length > room) break;\n', ''], ['.slice(0, each);\n  }).join', ';\n  }).join']], (u) => u('gh pr merge 50').ai.length <= 9000);
+  await mutant74('without the other warnings: the permit\'s does not come out anywhere', [['const others = DENY.ai && lines', 'const others = false && lines']], (u) => /the merge belongs to the orchestrator/.test(u('gh pr merge 7').ai));
+  await mutant74('without telling the permit: it notes «with permit» what never ran', [["      if (!stopped) recordEvent(L, 'git_with_permit'", "      recordEvent(L, 'git_with_permit'"]],
+    (u) => { put74(41, { c: [says('p2', 'reader-b', 'careful')] }); const n = count74(); return u('gh pr merge 41', O74).brakes && count74() === n; });
+  await mutant74('asking with the lock in hand: the other terminals wait', [["  const prs = evt === 'PreToolUse' ? lookAtPrs(input, cwd) : [];\n", '  const prs = [];\n'], ['handlePreToolUse(L, p, input, prs); break;', 'handlePreToolUse(L, p, input, lookAtPrs(input, cwd)); break;']], (u, f) => free74(f));
+  await mutant74('with the ledger busy, it passes in silence', [['  if (lines === null && prs.length) DENY = {', '  if (false) DENY = {']], (u, f, sid) => busy74('gh pr merge 7', sid, f).brakes);
+  await mutant74('without saying there are others left', [['!unread.length && !missing) continue;', '!unread.length) continue;']], brakes74(6));
+  await mutant74('without the fingerprint of the set: over a thousand, it brakes for ever', [['before && before.whole === whole ? [] : ', '']], (u) => { thousand74(); return once74(62)(u); });
+  await mutant74('with the whole text on the owner\'s screen', [['(DENY.screen || DENY)', 'forAi']], (u) => !/\n|wait until/.test(u('gh pr merge 7').screen));
+  await mutant74('without looking at --help: it brakes a command that merges nothing', [['    if (/^--(?:help|disable-auto)', '    if (/^--(?:disable-auto)']], (u) => !u('gh pr merge 7 --help').brakes);
+  await mutant74('without the 8 second deadline', [['timeout: left,', 'timeout: 60000,']], (u) => { save74({ delay: 10000 }); const r = u('gh pr merge 7'); save74(); return /did not answer in 8 seconds/.test(r.ai); }, source);
+}
+// ===== T74-END =====
+
+// ===== T75 =====
+// SEVEN WARNINGS THAT FIRED FOR NOTHING, BLAMED ANOTHER CAUSE OR KEPT QUIET. A warning that fires for nothing teaches people
+// not to read them. Each letter goes through the real path (hook and CLI) and has its mutant. `gh` and PowerShell are toys
+// wherever the test has to decide what they answer.
+console.log('\nT75. SEVEN WARNINGS TELL THE TRUTH, ONCE');
+{
+  const win75 = process.platform === 'win32';
+  const r75 = path.join(root, 'repo-t75');
+  fs.mkdirSync(path.join(r75, 'src'), { recursive: true });
+  git(['init', '-q', '.'], r75); git(['config', 'user.email', 't@t'], r75); git(['config', 'user.name', 't'], r75);
+  for (const f of ['src/a.js', 'src/b.js', 'notes.md']) fs.writeFileSync(path.join(r75, f), 'base\n');
+  git(['add', '-A'], r75); git(['commit', '-qm', 'base'], r75);
+  fs.appendFileSync(path.join(r75, '.git', 'info', 'exclude'), '\npr.js\ngh.json\n');
+  const A75 = 'aaaa7575-old-owner', B75 = 'bbbb7575-new-owner', C75 = 'cccc7575-lane';
+  const st75 = path.join(r75, '.git', 'orchestrator-state.json');
+  const read75 = () => JSON.parse(fs.readFileSync(st75, 'utf8'));
+  const withL75 = (mut) => { const L = read75(); mut(L); fs.writeFileSync(st75, JSON.stringify(L)); };
+
+  // A TOY `gh`: it is node under another name, so `gh pr list …` runs the `pr.js` of the folder, which answers what `gh.json`
+  // says. The PATH of these tests has no PowerShell: the pulse looks at no orphans and does not take long.
+  const asNode75 = (folder, name) => {
+    const d = path.join(root, folder), f = path.join(d, win75 ? name + '.exe' : name); fs.mkdirSync(d, { recursive: true });
+    if (!win75) fs.symlinkSync(process.execPath, f);
+    else { try { fs.linkSync(process.execPath, f); } catch { fs.copyFileSync(process.execPath, f); } }
+    return d;
+  };
+  fs.writeFileSync(path.join(r75, 'pr.js'), `const j = JSON.parse(require('fs').readFileSync('gh.json', 'utf8'));
+if (j.delay) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, j.delay);
+if (j.error) process.stderr.write(j.error);
+if (j.exit) process.exitCode = j.exit; else process.stdout.write(j.raw || JSON.stringify(j.list));\n`);
+  const gh75 = (j) => fs.writeFileSync(path.join(r75, 'gh.json'), JSON.stringify(j));
+  const dirOf75 = (exe) => String(process.env.PATH || '').split(path.delimiter).find((d) => d && path.isAbsolute(d) && fs.existsSync(path.join(d, exe)));
+  // Folders with only git and node: on macOS and Linux a real `gh` may live next to them, so links take their place.
+  const base75 = win75 ? [path.dirname(process.execPath), dirOf75('git.exe')] : [asNode75('t75-node', 'node'), (() => {
+    const d = path.join(root, 't75-git'); fs.mkdirSync(d); fs.symlinkSync(path.join(dirOf75('git'), 'git'), path.join(d, 'git')); return d;
+  })()];
+  const GH75 = [asNode75('t75-gh', 'gh'), ...base75].join(path.delimiter), NOGH75 = base75.join(path.delimiter);
+
+  const cli75 = (args, sid, { bin = HOOK, paths = GH75, more = {} } = {}) => {
+    const r = cli(args, r75, { CLAUDE_CODE_SESSION_ID: sid || '', PATH: paths, Path: paths, ...more }, bin);
+    return (r.stdout || '') + (r.stderr || '');
+  };
+  const pulse75 = (sid, ops) => cli75(['pulse'], sid, ops);
+  /** A hook event: what the AI reads, what the owner sees and under which event name it comes out ('' if quiet). */
+  const hook75 = (payload, { bin = HOOK, cwd = r75 } = {}) => {
+    const r = spawnSync('node', [bin], { input: JSON.stringify({ cwd, ...payload }), cwd, encoding: 'utf8', windowsHide: true, timeout: 30000,
+      env: { ...process.env, ORCH_CONFIG: TOY_CONFIG, CLAUDE_CONFIG_DIR: TOY_SETTINGS } });
+    try { const j = JSON.parse(r.stdout); return { ai: j.hookSpecificOutput.additionalContext || '', screen: j.systemMessage || '', ev: j.hookSpecificOutput.hookEventName }; }
+    catch { return { ai: r.stdout || '', screen: '', ev: '' }; }
+  };
+  const sign75 = (sid, ops) => hook75({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: sid, tool_input: { command: 'echo hello' } }, ops).ai;
+  const load75 = (sid, ops) => hook75({ hook_event_name: 'PreToolUse', tool_name: 'Skill', session_id: sid, tool_input: { skill: 'orq' } }, ops);
+  /** A new program with A as owner, already seen by the hook. */
+  const setUp75 = (ops) => { hardClearState(r75); cli75(['start'], A75, ops); sign75(A75, ops); };
+  const mutant75 = (name, from, to) => {
+    assert(`T75 mutant preparation «${name}»: its line is in the script`, source.includes(from));
+    const p = path.join(root, `t75-${name.replace(/[^a-z0-9]+/gi, '-')}.js`);
+    fs.writeFileSync(p, source.replace(from, () => to));
+    return p;
+  };
+  const det75 = (o) => JSON.stringify(o).slice(0, 600);
+
+  /* ---- A. Whoever inherits the command starts with a clean list of PRs, and what their pulse prints is not repeated ---- */
+  const pr75 = (n, state) => ({ number: n, title: `thing ${n}`, state, mergedAt: null, headRefName: `branch-${n}` });
+  const INHERIT75 = {
+    'relieve --take': (ops) => { cli75(['relieve', '--prepare'], A75, ops); cli75(['relieve', '--take'], B75, ops); },
+    'loading the skill from another session': (ops) => {
+      withL75((L) => { L.sessions[A75].last_time = new Date(Date.now() - 11 * 60000).toISOString(); });
+      load75(B75, ops);
+    },
+    'a new program': (ops) => { cli75(['close'], A75, ops); cli75(['start'], B75, ops); sign75(B75, ops); },
+  };
+  const inherit75 = (how, { bin = HOOK, who = B75 } = {}) => {
+    gh75({ list: [pr75(1, 'OPEN'), pr75(2, 'OPEN')] });
+    setUp75({ bin });
+    const base = pulse75(A75, { bin });
+    INHERIT75[how]({ bin });
+    const owner = read75().owner_session;
+    gh75({ list: [pr75(1, 'MERGED'), pr75(2, 'OPEN')] });
+    const first = pulse75(who, { bin });
+    gh75({ list: [pr75(1, 'MERGED'), pr75(2, 'MERGED')] });
+    const second = pulse75(who, { bin });
+    const next = sign75(B75, { bin });
+    return { base, owner, first, second, next, trace: read75().alerts.filter((a) => a.gate === 'pr_state').length };
+  };
+  const clean75 = (r) => r.owner === B75 && !/PR #/.test(r.base + r.first) && /PR #2 .*MERGED/.test(r.second) && !/PR #1 /.test(r.second);
+  const got75 = {};
+  for (const how of Object.keys(INHERIT75)) {
+    const r = got75[how] = inherit75(how);
+    assert(`T75 (A) after ${how}, the first look at the PRs keeps quiet and the next one calls out a merge again`, clean75(r), det75(r));
+  }
+  const take75 = got75['relieve --take'];
+  assert('T75 (A) what the pulse prints in the owner\'s session is not repeated by the next hook, and stays in the ledger',
+    /PR #2 /.test(take75.second) && !/PR #2 /.test(take75.next) && take75.trace === 1, det75(take75));
+  for (const [what, who] of [['without knowing who runs it', ''], ['from the session of a lane', C75]]) {
+    const r = inherit75('relieve --take', { who });
+    assert(`T75 (A) CONTROL: a pulse run ${what} leaves it in the queue, and the owner gets it from their hook`, /PR #2 /.test(r.second) && /PR #2 /.test(r.next), det75(r));
+  }
+  {
+    const queue75 = (bin = HOOK) => {
+      gh75({ list: [pr75(1, 'OPEN')] }); setUp75({ bin }); pulse75('', { bin });
+      gh75({ list: [pr75(1, 'MERGED')] });
+      const said = pulse75('', { bin });   // without knowing who runs it: it stays in the queue
+      INHERIT75['relieve --take']({ bin });
+      return { said, onArrival: sign75(B75, { bin }), trace: read75().alerts.some((a) => a.gate === 'pr_state') };
+    };
+    const q75 = queue75();
+    assert('T75 (A) a PR warning left in the queue before the handover is not told to whoever inherits, and stays in the ledger', /PR #1 /.test(q75.said) && !/PR #1 /.test(q75.onArrival) && q75.trace, det75(q75));
+    const m0 = mutant75('the PR queue survives the handover', "  L.pending = L.pending.filter((a) => !(a && a.gate === 'pr_state'));", '');
+    assert('T75 (A) MUTANT: without emptying it of PRs, whoever inherits is told the old one', /PR #1 /.test(queue75(m0).onArrival));
+    const m1 = mutant75('the snapshot survives the handover', '  delete L.prs;   // the snapshot of the PRs belonged to the previous owner\n', '');
+    assert('T75 (A) MUTANT: without dropping the snapshot, the new owner is told the old merges', !clean75(inherit75('relieve --take', { bin: m1 })));
+    const m2 = mutant75('the snapshot survives the program', '  delete L.prs;   // the snapshot of the PRs belonged to the previous program\n', '');
+    assert('T75 (A) MUTANT: without dropping it when archiving the program, the same', !clean75(inherit75('a new program', { bin: m2 })));
+    const m3 = mutant75('the pulse does not take it out', '      if (inOwner) drainOne(L, a);\n', '');
+    assert('T75 (A) MUTANT: without taking it out of the queue, the next hook repeats it', /PR #2 /.test(inherit75('relieve --take', { bin: m3 }).next));
+  }
+
+  /* ---- B. Writing a brief only warns about the dirty tree for what that brief hands out ---- */
+  const dirty75 = (...paths) => {
+    git(['checkout', '-q', '--', '.'], r75); git(['clean', '-qfd'], r75);
+    for (const f of paths) { const p = path.join(r75, f); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, 'not committed\n'); }
+  };
+  let nBrief75 = 0;
+  const brief75 = () => path.join(r75, '.orchestrator', 'briefs', `T${++nBrief75}-thing.md`);   // another name each time: the same warning does not come out twice in 10 min
+  const list75 = (...paths) => `# T9\n\n## Your files (EXCLUSIVE)\n${paths.map((x) => `- \`${x}\` — yours`).join('\n')}\n\n## Who else\n- nobody\n`;
+  /** The owner writes `file` (or, with `piece`, changes only that) and what the hook says about the delivery is returned. */
+  const write75 = (file, content, { bin = HOOK, piece } = {}) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, content);
+    const r = hook75({ hook_event_name: 'PostToolUse', tool_name: piece === undefined ? 'Write' : 'Edit', session_id: A75,
+      tool_input: piece === undefined ? { file_path: file, content } : { file_path: file, old_string: 'x', new_string: piece } }, { bin });
+    return (r.ai.match(/• Delivery detected[^\n]*/) || [''])[0];
+  };
+  const USUAL75 = (reason) => new RegExp('^• Delivery detected \\(' + reason + '\\) in .*, but the tree is DIRTY \\(there are uncommitted changes\\) and the SHA [0-9a-f]{8} is NOT on any remote\\.');
+  setUp75();
+  dirty75('src/b.js');
+  const foreign75 = write75(brief75(), list75('src/a.js'));
+  assert('T75 (B) a brief, with the tree dirty because of a file that is not its own, does not warn (nor about publishing)', foreign75 === '', foreign75);
+  dirty75('src/a.js', 'src/b.js');
+  const names75 = (t) => /src\/a\.js/.test(t) && !/src\/b\.js/.test(t) && !/remote/.test(t);
+  const own75 = write75(brief75(), list75('src/a.js')), piece75 = write75(brief75(), list75('src/a.js'), { piece: 'a loose sentence' });
+  assert('T75 (B) if what is uncommitted is on its list, it warns and names it, and only that; also with an `Edit`, which only brings a piece', names75(own75) && names75(piece75), `${own75} | ${piece75}`);
+  dirty75(...[1, 2, 3, 4, 5, 6, 7].map((n) => `src/new/n${n}.js`));
+  const seven75 = write75(brief75(), list75('src/new/**')), folder75 = write75(brief75(), list75('src/new/'));
+  assert('T75 (B) new files inside a pattern of the list: it names five and says how many are left; and a bare folder covers what is inside', /src\/new\/n5\.js and 2 more/.test(seven75) && !/n6\.js/.test(seven75) && /src\/new\/n1\.js/.test(folder75), `${seven75} | ${folder75}`);
+  dirty75('src/odd\u007fname.js');
+  const odd75 = write75(brief75(), list75('src/**'));
+  assert('T75 (B) a file name with a control character comes out clean', /src\/odd name\.js/.test(odd75) && !/\u007f/.test(odd75), JSON.stringify(odd75));
+  git(['clean', '-qfd'], r75); git(['mv', 'src/a.js', 'src/moved.js'], r75);
+  const moved75 = write75(brief75(), list75('src/a.js'));
+  git(['reset', '-q', '--hard'], r75);
+  assert('T75 (B) a renamed file counts by its old name too', /src\/a\.js/.test(moved75), moved75);
+  dirty75();
+  const itself75 = write75(path.join(r75, 'docs', 'briefs', 'T9-thing.md'), list75('docs/**'));
+  assert('T75 (B) the brief itself, just written inside a folder of its list, does not accuse itself', itself75 === '', itself75);
+  dirty75('src/b.js');
+  const handoff75 = write75(path.join(r75, 'HANDOFF-t75.md'), '# Handoff\n\nNo list of files.\n');
+  const task75 = (hook75({ hook_event_name: 'PreToolUse', tool_name: 'TaskUpdate', session_id: A75, tool_input: { taskId: '7', status: 'completed' } }).ai.match(/• Delivery detected[^\n]*/) || [''])[0];
+  assert('T75 (B) a handoff without that list, and a task marked as done, warn with the usual words', USUAL75('dispatch write HANDOFF-t75\\.md').test(handoff75) && USUAL75('task 7 marked completed').test(task75), `${handoff75} | ${task75}`);
+  {
+    const m = mutant75('a brief is treated as a delivery', '  if (scope && scope.patterns.length) return checkHandedOut(', '  if (false) return checkHandedOut(');
+    assert('T75 (B) MUTANT: treated like any delivery, it fires again for somebody else\'s files', write75(brief75(), list75('src/a.js'), { bin: m }) !== '');
+  }
+  dirty75();
+
+  /* ---- C. «PRs: I COULD NOT CHECK THEM» says the cause it was ---- */
+  const prLine75 = (out) => (out.match(/^PRs: I COULD NOT.*$/m) || [''])[0];
+  const look75 = (j, ops = {}) => { if (j) gh75(j); return prLine75(pulse75(A75, ops)); };
+  const CAUSES75 = { without: /\(there is no `gh`/, late: /\(`gh` did not answer in 6 s/, error: /\(`gh` answered with an error: / };
+  const only75 = (l, which) => Object.entries(CAUSES75).every(([k, re]) => re.test(l) === (k === which)) && !/gh is missing|logged in|GitHub remote/.test(l) && /FLYING BLIND/.test(l);
+  const E401 = 'HTTP 401: Bad credentials (https://api.github.com/graphql)\nTry authenticating with:  gh auth login\n';
+  setUp75();
+  if (!win75 || !base75.some((d) => fs.existsSync(path.join(d || '', 'gh.exe')))) {
+    const c1 = look75(null, { paths: NOGH75 }), c2 = look75(null, { paths: NOGH75 });
+    assert('T75 (C) without `gh`: it says so, blames nothing else, and repeated it keeps quiet', only75(c1, 'without') && c2 === '', `${c1} | ${c2}`);
+  } else console.log('  NOT CHECKED  T75 (C) without `gh`: here it lives in the same folder as git or node');
+  const c3 = look75({ error: E401, exit: 1 }), c4 = look75();
+  assert('T75 (C) the cause changes and it speaks again: `gh` answers with an error, and its first line comes out and nothing else; the same error, quiet',
+    only75(c3, 'error') && /HTTP 401: Bad credentials \(https:\/\/api\.github\.com\/graphql\)/.test(c3) && !/Try authenticating/.test(c3) && c4 === '', `${c3} | ${c4}`);
+  const c5 = look75({ error: 'read tcp 127.0.0.1:52344->127.0.0.1:443: connection reset\n', exit: 1 }), c6 = look75({ error: 'read tcp 127.0.0.1:61022->127.0.0.1:443: connection reset\n', exit: 1 });
+  assert('T75 (C) another error speaks; the same one with another port number, quiet', only75(c5, 'error') && /connection reset/.test(c5) && c6 === '', `${c5} | ${c6}`);
+  const c403 = look75({ error: 'HTTP 403: too many requests\n', exit: 1 }), c429 = look75({ error: 'HTTP 429: too many requests\n', exit: 1 });
+  assert('T75 (C) the same words with another code (403 and 429) are another cause', /HTTP 403/.test(c403) && /HTTP 429/.test(c429), `${c403} | ${c429}`);
+  const c7 = look75({ list: [] }), c8 = look75({ error: E401, exit: 1 }), c8b = look75({ list: [] }), c9 = look75({ error: E401, exit: 1 });
+  assert('T75 (C) if `gh` recovers it keeps quiet, and if it relapses into the same it speaks again', c7 === '' && c8b === '' && only75(c8, 'error') && only75(c9, 'error'), `${c7} | ${c8} | ${c8b} | ${c9}`);
+  const c10 = look75({ error: '\n\n\u001b[31modd\u0007 failure\u001b[0m ' + 'x'.repeat(500) + '\nanother', exit: 1 });
+  assert('T75 (C) a very long error with colours comes out clean and cut at 160 characters', /with an error: odd {1,2}failure x{100,160}…?\)/.test(c10) && !/[\u0000-\u001f\u007f]/.test(c10) && !/x{161}/.test(c10), JSON.stringify(c10));
+  const c11 = look75({ exit: 3 }), c12 = look75({ raw: 'this is not the list' });
+  assert('T75 (C) an error without a word, or an answer that is not the list, are said too', only75(c11, 'error') && /\b3\b/.test(c11) && only75(c12, 'error') && /this is not the list/.test(c12), `${c11} | ${c12}`);
+  const c13 = look75({ delay: 30000 });
+  assert('T75 (C) a slow `gh`: it says how long it waited and that it will look again', only75(c13, 'late') && /next pulse looks again/.test(c13), c13);
+  {
+    const m = mutant75('the cause is not in the identity', "warningIdentity('prs_no_gh', failure.identity)", "warningIdentity('prs_no_gh', 'no_gh')");
+    setUp75({ bin: m });
+    const x = look75({ error: E401, exit: 1 }, { bin: m }), y = look75({ error: 'no git remotes found\n', exit: 1 }, { bin: m });
+    assert('T75 (C) MUTANT: without the cause in the identity, the reason changes and nobody says so', x !== '' && y === '', `${x} | ${y}`);
+    const mN = mutant75('no number counts', "/\\d{5,}/g, '#'", "/\\d+/g, '#'");
+    setUp75({ bin: mN });
+    const n1 = look75({ error: 'HTTP 403: too many requests\n', exit: 1 }, { bin: mN }), n2 = look75({ error: 'HTTP 429: too many requests\n', exit: 1 }, { bin: mN });
+    assert('T75 (C) MUTANT: if no number counted, the 429 would keep quiet behind the 403', n1 !== '' && n2 === '', `${n1} | ${n2}`);
+  }
+  gh75({ list: [] });
+
+  /* ---- D. The orphans query: if it fails it is said once ---- */
+  // In process, so it runs on every system. The clock of the query is what `T22` tests on Windows.
+  {
+    const probe75 = path.join(root, 't75-orphans.js');
+    fs.writeFileSync(probe75, `const m = require(process.argv[2]), iso = (ms) => new Date(Date.now() + ms).toISOString();
+const L = (owner = 'own') => ({ sessions: { own: {} }, owner_session: owner, counters: {}, dedup: {}, pending: [] });
+const q = (status, at = 0) => ({ status, ms: 5, deadline: 50, end: iso(at), alive: new Set([1]), orphans: [] });
+const run = (l, ...qs) => qs.map((x) => m.warnOrphans(l, x).length);
+const late = L(); const lateSaid = run(late, q('broken')); late.orphans_last = { status: 'broken', ms: 7, at: iso(45000) };
+lateSaid.push(...run(late, q('ok', -5000), q('exhausted', -4000))); late.orphans_last.at = iso(-60000); lateSaid.push(...run(late, q('broken')));
+process.stdout.write(JSON.stringify({ same: run(L(), q('broken'), q('broken'), q('broken')), other: run(L(), q('broken'), q('exhausted'), q('exhausted')),
+  relapse: run(L(), q('broken'), q('ok'), q('broken')), noOwner: run(L(null), q('broken'), q('broken')), late: lateSaid }));
+`);
+    const orphans75 = (bin = HOOK) => { const r = spawnSync('node', [probe75, bin], { encoding: 'utf8', windowsHide: true, timeout: 30000 }); try { return JSON.parse(r.stdout); } catch { return { failed: r.stderr }; } };
+    const is75 = (o, k, v) => JSON.stringify(o[k]) === JSON.stringify(v);
+    const o75 = orphans75();
+    assert('T75 (D) if the orphans query fails, it is said once and not on every round; if it fails for another reason, again', is75(o75, 'same', [1, 0, 0]) && is75(o75, 'other', [1, 1, 0]), det75(o75));
+    assert('T75 (D) if it recovers and fails again, it is said again; with no owner on record, always', is75(o75, 'relapse', [1, 0, 1]) && is75(o75, 'noOwner', [1, 1]), det75(o75));
+    assert('T75 (D) an earlier query that writes late neither says an old failure nor erases what was already said', is75(o75, 'late', [1, 0, 0, 0]), det75(o75));
+    const mSay = mutant75('the failed query is said every round', "alreadyShown(L, sid, 'orphans_not_checked', warningIdentity('orphans_not_checked', r.status)) === true", 'false');
+    assert('T75 (D) MUTANT: without looking at whether it was said, it repeats', is75(orphans75(mSay), 'same', [1, 1, 1]));
+    const mForget = mutant75('recovering does not forget', "  if (!moreRecent) forgetWarning(L, 'orphans_not_checked');", '');
+    assert('T75 (D) MUTANT: without forgetting on recovery, the relapse is mute', is75(orphans75(mForget), 'relapse', [1, 0, 0]));
+    const mLate = mutant75('a late query erases the memory', "  if (!moreRecent) forgetWarning(L, 'orphans_not_checked');", "  forgetWarning(L, 'orphans_not_checked');");
+    assert('T75 (D) MUTANT: if the late one erases the memory, the failure is repeated', !is75(orphans75(mLate), 'late', [1, 0, 0, 0]));
+    const mOld = mutant75('a late failure counts as the last', '    if (moreRecent && L.sessions && hasOwn(L.sessions, sid)) return [];\n', '');
+    assert('T75 (D) MUTANT: without that line an old failure comes out', !is75(orphans75(mOld), 'late', [1, 0, 0, 0]));
+  }
+  if (!win75) console.log('  NOT CHECKED  T75 (D): the time the real query takes is only tested on Windows');
+  else {
+    const PS75 = [GH75, path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0')].join(path.delimiter);
+    const lister75 = (name, bin) => {   // a lister that takes 5 s and answers well, with the real cap
+      const p = path.join(root, `t75-ps-${name}.js`);
+      fs.writeFileSync(p, fs.readFileSync(bin, 'utf8').replace('const PS_ORPHANS = "', () => 'const PS_ORPHANS = "Start-Sleep -Seconds 5;' + `Write-Output '{\\"ids\\":[1],\\"node\\":[]}';exit 0;`));
+      setUp75();
+      const r = spawnSync('node', [p, 'pulse'], { cwd: r75, encoding: 'utf8', windowsHide: true, timeout: 60000,
+        env: { ...process.env, ORCH_CONFIG: NO_CONFIG, CLAUDE_CONFIG_DIR: TOY_SETTINGS, CLAUDE_CODE_SESSION_ID: A75, ORCH_ORPHANS_MS: '', PATH: PS75, Path: PS75 } });
+      return { line: ((r.stdout || '').match(/^orphans: query.*$/m) || [''])[0], mark: read75().orphans_last || {} };
+    };
+    const slow75 = lister75('slow', HOOK);
+    assert('T75 (D) a query that takes 5 s finishes', slow75.line === '' && slow75.mark.status === 'ok' && slow75.mark.ms >= 5000, det75(slow75));
+    const old75 = lister75('slow-m', mutant75('the cap from before', 'const ORPHANS_CAP_MS = 30000;', 'const ORPHANS_CAP_MS = 3000;'));
+    assert('T75 (D) MUTANT: with the 3 s cap, the same query is exhausted', /exhausted/.test(old75.line) && old75.mark.status === 'exhausted', det75(old75));
+  }
+
+  /* ---- E. `/orq` typed outside a repository warns ---- */
+  const out75 = path.join(root, 't75-no-git'); fs.mkdirSync(out75, { recursive: true });
+  const type75 = (prompt, ops) => hook75({ hook_event_name: 'UserPromptSubmit', session_id: A75, prompt }, ops);
+  const bySkill75 = load75(A75, { cwd: out75 }), typed75 = type75('/orq', { cwd: out75 }), typedPlugin75 = type75('/orq:orq', { cwd: out75 });
+  assert('T75 (E) a typed `/orq` (or `/orq:orq`) outside a repository tells the owner on screen and the AI, with the text of the `Skill` tool',
+    typed75.ev === 'UserPromptSubmit' && /NOT a git repository/.test(typed75.screen) && typed75.screen === bySkill75.screen && typed75.ai === bySkill75.ai && typedPlugin75.ai === typed75.ai, det75(typed75));
+  const quiet75 = ['hello', '/orq-git-permit', '/orquestra', 'do /orq for me'].map((p) => type75(p, { cwd: out75 }).ai);
+  assert('T75 (E) CONTROL: what is not `/orq` still says nothing out there', quiet75.every((t) => t === ''), JSON.stringify(quiet75));
+  hardClearState(r75);
+  const inside75 = type75('/orq');
+  assert('T75 (E) inside a repository, as always: it starts', /RUNNING/.test(inside75.screen) && inside75.ev === 'UserPromptSubmit', det75(inside75));
+  {
+    const m = mutant75('typed outside a repo keeps quiet', "  if (evt === 'UserPromptSubmit' && isTypedSkillLoad(input)) {", "  if (evt === 'UserPromptSubmit' && isTypedSkillLoad(input) && ledgerPath(cwd) !== null) {");
+    assert('T75 (E) MUTANT: with the condition from before, not a word', type75('/orq', { cwd: out75, bin: m }).ai === '');
+  }
+
+  /* ---- F. The previous owner is not a «terminal above your ceiling» ---- */
+  const full75 = (mut, bin = HOOK) => {
+    setUp75({ bin }); sign75(C75, { bin });
+    INHERIT75['relieve --take']({ bin });
+    withL75((L) => { for (const s of [A75, C75]) Object.assign(L.sessions[s], { context_tokens: 700000, last_time: new Date().toISOString() }); if (mut) mut(L); });
+    return (hook75({ hook_event_name: 'Stop', session_id: B75 }, { bin }).ai.match(/[^\n]*above your load ceiling[^\n]*/) || [''])[0];
+  };
+  const f1 = full75(), f2 = full75((L) => { L.terminals = { T5: { name: 'the data one', session: A75 } }; });
+  assert('T75 (F) the previous owner, full, is not on the list; a full lane is', /1 terminal\(s\)/.test(f1) && /cccc7575/.test(f1) && !/aaaa7575/.test(f1), f1);
+  assert('T75 (F) if the ledger has them as the terminal of a lane, they are', /2 terminal\(s\)/.test(f2) && /aaaa7575/.test(f2), f2);
+  {
+    const m = mutant75('the previous owner counts as a terminal', '    !(f.lane === null && earlier.includes(f.id)) &&\n', '');
+    assert('T75 (F) MUTANT: without that condition, they come out again', /aaaa7575/.test(full75(null, m)));
+  }
+
+  /* ---- G. «state claim with NO receipt»: neither half a word nor something still to be met ---- */
+  setUp75();
+  let nTask75 = 0;   // another task each time, for the same reason
+  const claims75 = (text, bin = HOOK) => /state claim/.test(hook75({ hook_event_name: 'PreToolUse', tool_name: 'TaskUpdate', session_id: A75, tool_input: { taskId: String(++nTask75), description: text } }, { bin }).ai);
+  const OPEN75 = 'You are done when:\n- [ ] the login works with both providers', TICKED75 = 'You are done when:\n- [x] the login works with both providers', DENIED75 = '- [ ] something still to be met\nVerified: NO';
+  for (const [text, warns] of [
+    ['The workspace of the orders screen stays as it was', false], ['Notes from the workshop about the orders screen', false],
+    ['The login works with both providers', true], ['Does it get in? The login works.', true],
+    [OPEN75, false], ['- [ ] A: the login gets in\n  and the button works on the phone\n\n  it also works on the desktop', false], ['1. [ ] the login works with both providers', false],
+    ['- [ ] the login gets in\n  - works with one\n  - [ ] works with the other\n  and works with both', false],
+    [TICKED75, true], ['- [ ] everything about the login\n  - [X] works with one since then', true],
+    ['- [ ] the mail is still to be looked at\nThe login works with both', true],
+    // What is around it («Verified: NO», «not verified») is read in the same place where the word was found.
+    [DENIED75, false], ['- [ ] something still to be met\nThe deployment, not verified', false], ['- [ ] something still to be met\nVerified:', true],
+  ]) assert(`T75 (G) ${warns ? 'warns' : 'keeps quiet'}: ${JSON.stringify(text).slice(0, 110)}`, claims75(text) === warns);
+  {
+    const m1 = mutant75('works without closing the word', "'works\\\\b'", "'works'");
+    assert('T75 (G) MUTANT: without closing the word, «workspace» fires again', claims75('The workspace of the orders screen stays as it was', m1));
+    const m2 = mutant75('the open boxes are looked at', 'const looked = withoutOpenBoxes(t);', 'const looked = t;');
+    assert('T75 (G) MUTANT: without taking out the unticked boxes, something still to be met fires again', claims75(OPEN75, m2));
+    const m3 = mutant75('the ticked boxes are not looked at either', "m[1] !== ' '", 'false');
+    assert('T75 (G) MUTANT: if the ticked ones were taken out too, a claim would pass in silence', !claims75(TICKED75, m3));
+    const m4 = mutant75('what is behind is read in the whole text', 'const after = looked.slice(', 'const after = t.slice(');
+    assert('T75 (G) MUTANT: with the positions of one text read in another, «Verified: NO» fires', claims75(DENIED75, m4));
+  }
+}
+// ===== T75-END =====
+
+// ===== T76 =====
+// A RUN IN WHICH CODEX OPENED NOTHING IS NOT A REVIEW. With every command refused, `review` said "has findings: YES" and
+// counted it as round 1. BLIND has the lines such a log leaves, in their order, with made-up paths.
+console.log('\nT76. A RUN IN WHICH CODEX OPENED NOTHING IS NOT A REVIEW');
+{
+  const FAILURE = String.raw`Failed to create unified exec process: CreateProcessAsUserW failed: 5 (Access is denied.) | cwd=C:\repo | cmd=C:\bin\pwsh.exe -Command "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}`;
+  const TRACE = 'ERROR codex_core::tools::router: error=exec_command failed: CreateProcess { message: "CreateProcessAsUserW failed: 5 (Access is denied.)" }';
+  const asks = (order) => ['exec', String.raw`"C:\\bin\\pwsh.exe" -Command '${order}' in C:\repo`];
+  const fails = (order) => [' exited -1 in 0ms:', FAILURE, `${order}" | env_u16_len=1000`];
+  const COULD_NOT = 'I could not review the changes: the environment refused to create the process (`CreateProcessAsUserW failed: 5, Access is denied`).';
+  const BLIND = ['codex', 'I am going to review the diff.', ...asks('git diff HEAD'), ...fails('git diff HEAD'), TRACE,
+    ...asks('git status'), TRACE, ...fails('git status'), 'codex', 'The environment answers "Access is denied".', TRACE, 'codex', COULD_NOT, 'tokens used', ''].join('\n');
+  const REFUSED = '0 succeeded and 7 refused';
+  const READ = [...asks('git diff HEAD'), ' succeeded in 43ms:', 'diff --git a/a.txt b/a.txt', ''].join('\n') + BLIND;
+  const NOT_ISSUED = `${COULD_NOT}\n\nANGLES APPLIED: none\nCOULD NOT CHECK: diff, tests\nVERDICT: NOT ISSUED`;
+  const CLEAN = 'ANGLES APPLIED: none\nCOULD NOT CHECK: nothing\nVERDICT: NO OPEN FINDINGS';
+  const ONE = 'FINDING: the guard does not look at null\nSEVERITY: HIGH\nWHERE: a.txt:2\nTRIGGER: x\nEVIDENCE: y\nREMEDY: z\n\nANGLES APPLIED: none\nCOULD NOT CHECK: nothing\n';
+
+  // The usual toy Codex with the log in front: like the real one, it repeats the whole prompt on stderr, puts its commands
+  // behind it and leaves its answer on stdout too.
+  const codex76 = path.join(root, 'codex-t76.js'), log76 = path.join(root, 'log-t76.txt'), prompt76 = path.join(root, 'prompt-t76.txt');
+  const stub76 = fileURLToPath(new URL('./fixtures/stub-codex.js', import.meta.url));
+  fs.writeFileSync(codex76, `const fs = require('fs'); let prompt = '';
+process.stdin.on('data', (t) => { prompt += t; });
+process.stdin.on('end', () => {
+  const log = fs.readFileSync(process.env.T76_LOG, 'utf8');
+  fs.writeSync(2, 'user\\n' + prompt + '\\n' + (process.env.T76_ON_STDOUT ? '' : log));
+  fs.writeSync(1, (process.env.T76_ON_STDOUT ? log : '') + process.env.STUB_VERDICT + '\\n');
+});
+require(${JSON.stringify(stub76)});
+`);
+  const r76 = path.join(root, 'repo-t76'), out76 = path.join(root, 'outputs-t76');
+  fs.mkdirSync(r76, { recursive: true });
+  git(['init', '-q', '.'], r76); git(['config', 'user.email', 't@t'], r76); git(['config', 'user.name', 't'], r76);
+  const write76 = (v) => fs.writeFileSync(path.join(r76, 'a.txt'), v + '\n');
+  write76('one'); git(['add', '-A'], r76); git(['commit', '-qm', 'base'], r76);
+  cli(['start'], r76);
+  write76('one\ntwo');
+  const run76 = (lane, log, answer, { bin = HOOK, args = [], env = {} } = {}) => {
+    fs.writeFileSync(log76, log);
+    const r = cli(['review', '--lane', lane, '--out-dir', out76, ...args], r76, { ORCH_CODEX_CMD: `node "${codex76}"`,
+      STUB_VERDICT: answer, STUB_PROMPT_TO: prompt76, T76_LOG: log76, ...env }, bin);
+    const rows = (readState(r76).reviews || []).filter((f) => f && f.lane === lane);
+    return { code: r.status, out: String(r.stdout || ''), rows, f: rows[rows.length - 1] || {} };
+  };
+  const status76 = (lane, bin = HOOK) => String(cli(['status'], r76, {}, bin).stdout || '').split('\n').find((l) => l.includes(lane + ' ')) || '(not there)';
+  const mutant76 = (name, from, to) => {
+    assert(`T76 mutant preparation «${name}»: the line it breaks is in the source`, source.includes(from), from.slice(0, 90));
+    const p = path.join(root, `m-t76-${name}.js`);
+    fs.writeFileSync(p, source.replace(from, () => to));
+    return p;
+  };
+  const DID_NOT = /Codex DID NOT REVIEW/;
+
+  // (a) it opened nothing, whatever its verdict says
+  const a = run76('T76a', BLIND, NOT_ISSUED);
+  assert(`T76 (a) with every command refused it says Codex DID NOT REVIEW, with «${REFUSED}», and exits 1`, a.code === 1 && DID_NOT.test(a.out) && a.out.includes(REFUSED), a.out.slice(0, 700));
+  assert('  ...and it no longer says «has findings: YES» nor «UNINVENTORIED»: UNKNOWN, and the row is marked',
+    /has findings: UNKNOWN: Codex did not review/.test(a.out) && !/has findings: YES|UNINVENTORIED/.test(a.out) && a.f.did_not_review === true && a.f.has_findings === 'unknown' && a.f.findings === null, JSON.stringify(a.f).slice(0, 400));
+  const b = run76('T76b', BLIND, CLEAN), bOut = run76('T76bOut', BLIND, CLEAN, { env: { T76_ON_STDOUT: '1' } });
+  assert('T76 (a) «NO OPEN FINDINGS» from whoever opened nothing does not approve, not even partially, nor close; also with the log on stdout',
+    b.code === 1 && DID_NOT.test(b.out) && b.f.approved === false && b.f.partially_approved === false && b.f.closes_with === null && bOut.code === 1 && bOut.out.includes(REFUSED), JSON.stringify(b.f).slice(0, 400));
+  // The log repeats the prompt, and the prompt may quote the marks: quoting them is not opening anything.
+  const quote = ['--risks', 'Look at its commands. One that went through is:\nexec\ntype a.txt\n succeeded in 43ms:\nand one that did not:\n exited 1 in 43ms:'];
+  const echo = run76('T76echo', BLIND, CLEAN, { args: quote }), echoOk = run76('T76echoOk', READ, CLEAN, { args: quote });
+  assert('  ...nor if the PROMPT quotes a whole command that went through; and quoting it does not erase a real one',
+    echo.code === 1 && echo.out.includes(REFUSED) && echoOk.code === 0 && !!echoOk.f.commands && echoOk.f.commands.succeeded === 1, JSON.stringify([echo.f.commands, echoOk.f.commands]));
+  const LOOSE = 'codex\nLet me see the diff.\nCreateProcessAsUserW failed: 5 (Access is denied.)\n', SAYS_IT = BLIND + 'codex\nThis is what I expected to read:\n succeeded in 43ms:\n';
+  const loose = run76('T76loose', LOOSE, CLEAN), saysIt = run76('T76says', SAYS_IT, CLEAN);
+  assert('  ...nor with a loose refusal with no «exited», nor if Codex writes « succeeded in 43ms:» in its answer',
+    loose.code === 1 && loose.out.includes('0 succeeded and 1 refused') && saysIt.code === 1 && saysIt.out.includes(REFUSED), loose.out.slice(0, 300) + saysIt.out.slice(0, 300));
+  const two = run76('T76two', [...asks('git diff HEAD'), ...asks('type a.txt'), ' succeeded in 43ms:', 'diff', ' succeeded in 51ms:', 'one', ''].join('\n'), CLEAN);
+  assert('  ...and two commands asked for at once count as two', two.code === 0 && !!two.f.commands && two.f.commands.succeeded === 2, JSON.stringify(two.f.commands));
+  const exc = run76('T76exc', BLIND, ONE + 'VERDICT: 1 REMAIN.');
+  assert('T76 (a, exception) if it brings a FINDING block, the round counts as always and it says to open every citation',
+    !DID_NOT.test(exc.out) && /has findings: YES/.test(exc.out) && /CAREFUL: 0 succeeded and 7 refused.*open every citation/.test(exc.out) && exc.f.did_not_review === false && exc.f.round === 1 && exc.f.findings.length === 1, exc.out.slice(0, 700));
+
+  // (b) it read, and its «VERDICT:» is not one of the two forms it is asked for
+  const c = run76('T76c', READ, NOT_ISSUED), cb = run76('T76cb', READ, ONE + 'VERDICT: NOT ISSUED');
+  assert('T76 (b) «VERDICT: NOT ISSUED» from whoever DID read is UNKNOWN: Codex gave no opinion; and it counts as a round',
+    c.code === 1 && /has findings: UNKNOWN: Codex gave no opinion/.test(c.out) && !/UNINVENTORIED/.test(c.out) && !DID_NOT.test(c.out) && c.f.has_findings === 'unknown' && c.f.did_not_review === false && c.f.round === 1, c.out.slice(0, 700));
+  assert('  ...and if it brought FINDING blocks, they count as always', /has findings: YES/.test(cb.out) && Array.isArray(cb.f.findings) && cb.f.findings.length === 1, cb.out.slice(0, 500));
+  const cu = run76('T76cu', READ, 'VERDICT: 1 REMAIN\nBetter not to claim it.\nVERDICT: NOT ISSUED'), cs = run76('T76cs', READ, 'VERDICT: 1 REMAINabc');
+  assert('  ...only the LAST line counts, and whole', cu.f.has_findings === 'unknown' && cs.f.has_findings === 'unknown', JSON.stringify([cu.f.has_findings, cs.f.has_findings]));
+  const ok1 = run76('T76ok', READ, CLEAN), q1 = run76('T76q', READ, 'VERDICT: 3 REMAIN.'), q2 = run76('T76q2', READ, 'VERDICT: 1 remains');
+  assert('T76 (b) it read and gave an opinion: with one command that went through it approves as always, and «3 REMAIN.» is «YES»',
+    ok1.code === 0 && ok1.f.approved === true && !/DID NOT REVIEW|CAREFUL:|I see no command/.test(ok1.out) && q1.f.has_findings === true && q2.f.has_findings === true, ok1.out.slice(0, 500));
+  const no76 = run76('T76none', '', CLEAN);
+  assert('T76 a log with no command at all is treated as before (it approves), plus one line saying it is not known whether it read',
+    no76.code === 0 && no76.f.approved === true && /^I see no command in its log: I do not know whether it read anything$/m.test(no76.out), no76.out.slice(0, 500));
+
+  // (c) that run does not count: not the number, the narrowing, or the broad one a targeted links to
+  const a2 = run76('T76a', READ, CLEAN);
+  assert('T76 (c) after the blind run, the next one is still round 1, broad, and can approve', a.f.round === null && a2.f.round === 1 && a2.f.bounded === false && a2.code === 0, a2.out.slice(0, 500));
+  run76('T76d', READ, ONE + 'VERDICT: 1 REMAIN');
+  write76('one\ntwo fixed');
+  const d2 = run76('T76d', BLIND, CLEAN), st76d = status76('T76d');
+  const d3 = run76('T76d', READ, `PREVIOUS: the guard does not look at null — RESOLVED\n${CLEAN}`);
+  assert('  ...and between a broad one with findings and its targeted one it is not in the way: round 2, narrowed, and it CLOSES',
+    d2.f.did_not_review === true && d3.f.round === 2 && d3.f.bounded === true && d3.code === 0 && typeof d3.f.closes_with === 'string', JSON.stringify(d3.rows.map((f) => [f.round, f.bounded, f.did_not_review, f.approved])) + d3.out.slice(0, 500));
+  assert('T76 (c) `status` shows it as «did not review», without counting it or hiding the last one that did',
+    /rounds=0 · did not review: 1 run/.test(status76('T76b')) && /rounds=1 · last: round 1 \(broad\) · findings: 1 open.*· did not review: 1 run/.test(st76d), `${status76('T76b')}\n${st76d}`);
+
+  // (d) the Windows line, always and without anybody asking for it
+  const LINE_WIN = 'You are on Windows. If your PowerShell answers "Access is denied", use cmd.exe for everything: cmd.exe /c git diff HEAD · cmd.exe /c type file';
+  const got = () => fs.readFileSync(prompt76, 'utf8');
+  run76('T76win', READ, CLEAN);
+  assert('T76 (d) on Windows the prompt tells Codex to use cmd.exe if PowerShell fails; on another system, not',
+    process.platform === 'win32' ? got().includes(LINE_WIN) && got().indexOf(LINE_WIN) < got().indexOf('LAYER 1 bis') : !got().includes('cmd.exe'), got().slice(0, 300));
+  const swapped = process.platform === 'win32' ? "('darwin' === 'win32'" : "('win32' === 'win32'";
+  run76('T76sys', READ, CLEAN, { bin: mutant76('another-system', "(process.platform === 'win32'\n        ? 'You are on Windows.", `${swapped}\n        ? 'You are on Windows.`) });
+  assert('  ...(the same line, believing it is on the other system, does the opposite)', got().includes(LINE_WIN) === (process.platform !== 'win32') && got().includes('LAYER 1 bis'), got().slice(0, 300));
+
+  // MUTANTS: one per rule
+  const mB = run76('T76mB', BLIND, CLEAN, { bin: mutant76('rule', '    const didNotReview = openedNothing && blocks.length === 0;', '    const didNotReview = false;') });
+  assert('MUTANT T76: without the rule, «NO OPEN FINDINGS» from whoever opened nothing APPROVES', mB.code === 0 && mB.f.approved === true, mB.out.slice(0, 400));
+  const mAp = run76('T76mAp', BLIND, CLEAN, { bin: mutant76('approves', 'modelCorrect && !contradictory && !didNotReview);', 'modelCorrect && !contradictory);') });
+  assert('MUTANT T76: if it is only said and does not weigh, it says «DID NOT REVIEW» and approves all the same', mAp.code === 0 && DID_NOT.test(mAp.out), mAp.out.slice(0, 400));
+  const mEx = run76('T76mEx', BLIND, ONE + 'VERDICT: 1 REMAIN', { bin: mutant76('exception', 'openedNothing && blocks.length === 0;', 'openedNothing;') });
+  assert('MUTANT T76: without the exception, a round with findings is thrown away', mEx.f.did_not_review === true, mEx.out.slice(0, 400));
+  const mEcho = run76('T76mEcho', BLIND, CLEAN, { args: quote, bin: mutant76('echo', '(echo < 0 ? channel : channel.slice(echo + prompt.length))', 'channel') });
+  assert('MUTANT T76: counting the repeated prompt, quoting a command passes for reading, and it approves', mEcho.code === 0, mEcho.out.slice(0, 400));
+  const mLo = run76('T76mLo', LOOSE, CLEAN, { bin: mutant76('loose', '      } else if (REFUSAL.test(l)) here++;', '      }') });
+  assert('MUTANT T76: if only the «exited» count, that blind Codex APPROVES', mLo.code === 0, mLo.out.slice(0, 400));
+  const mSt = run76('T76mSt', SAYS_IT, CLEAN, { bin: mutant76('structure', 'if (open > 0) { open--; succeeded++; }', 'succeeded++;') });
+  assert('MUTANT T76: without looking for an open command, writing the line passes for reading, and it APPROVES', mSt.code === 0, mSt.out.slice(0, 400));
+  const mC = run76('T76mC', READ, NOT_ISSUED, { bin: mutant76('verdict', '/^VERDICT:\\s*\\d+\\s+REMAINS?\\.?$/i.test(last)', '/^VERDICT:/mi.test(text)') });
+  assert('MUTANT T76: if starting with «VERDICT:» is enough, «NOT ISSUED» is «has findings: YES» again', /has findings: YES/.test(mC.out), mC.out.slice(0, 400));
+  const mD = run76('T76b', READ, CLEAN, { bin: mutant76('counts', 'r.lane === lane && r.did_not_review !== true);', 'r.lane === lane);') });
+  assert('MUTANT T76: if the blind run counts, the next one is already round 2', mD.f.round === 2, JSON.stringify(mD.rows.map((f) => f.round)));
+  const mS = status76('T76bOut', mutant76('status', '.filter((r) => r.did_not_review !== true);\n    const blind', ';\n    const blind'));
+  assert('MUTANT T76: without setting it apart, `status` counts it as a round', /rounds=1/.test(mS) && !/did not review/.test(mS), mS);
+}
+// ===== T76-END =====
 
 /* ------------------------------------------------------------------- closing */
 
